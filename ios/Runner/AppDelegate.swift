@@ -1,5 +1,6 @@
 import Flutter
 import FirebaseInAppMessaging
+import FirebaseMessaging
 import MessageUI
 import PDFKit
 import QuickLook
@@ -21,6 +22,26 @@ import WidgetKit
     Task { @MainActor in IAPStore.shared.start() }
     FiamGate.shared.install()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// Apple's push token. Runner.entitlements is aps-environment development for Debug and Release,
+  /// so this token is a sandbox token. Set it after super: the messaging plugin marks Release
+  /// tokens as production and Firebase then refuses to make an FCM token.
+  override func application(
+    _ application: UIApplication,
+    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+  ) {
+    super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
+    Messaging.messaging().setAPNSToken(deviceToken, type: .sandbox)
+    NSLog("FCM_APNS: registered")
+  }
+
+  override func application(
+    _ application: UIApplication,
+    didFailToRegisterForRemoteNotificationsWithError error: Error
+  ) {
+    super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
+    NSLog("FCM_APNS_ERROR: %@", error.localizedDescription)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {

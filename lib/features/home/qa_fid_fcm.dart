@@ -97,11 +97,12 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     final token = await _fcmToken();
     if (!context.mounted) return;
     if (token == null) {
-      showToast(context, 'FCM token not ready');
+      showToast(context, 'FCM token not ready. In Xcode, copy the FCM_TOKEN line.');
       return;
     }
     await Clipboard.setData(ClipboardData(text: token));
-    debugPrint('FCM token: $token');
+    // Xcode console: copy the line that starts with FCM_TOKEN:
+    print('FCM_TOKEN: $token');
     if (!context.mounted) return;
     showToast(context, 'FCM token copied');
   }
@@ -126,24 +127,24 @@ Future<String?> _fcmToken() async {
   try {
     await _firebaseReady();
     final messaging = FirebaseMessaging.instance;
-    // iOS will not mint an FCM token until Apple has issued an APNs token.
-    // requestPermission also calls registerForRemoteNotifications.
     await messaging.requestPermission(alert: true, badge: true, sound: true);
-    String? apns;
+    Object? lastError;
     for (var attempt = 0; attempt < 15; attempt++) {
-      apns = await messaging.getAPNSToken();
-      if (apns != null && apns.isNotEmpty) break;
+      try {
+        final token = await messaging.getToken();
+        if (token != null && token.isNotEmpty) {
+          print('FCM_TOKEN: $token');
+          return token;
+        }
+      } catch (error) {
+        lastError = error;
+      }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
-    if (apns == null || apns.isEmpty) {
-      debugPrint('FCM token: no APNs token');
-      return null;
-    }
-    final token = await messaging.getToken();
-    if (token == null || token.isEmpty) return null;
-    return token;
+    print('FCM_TOKEN_ERROR: ${lastError ?? 'no token yet'}');
+    return null;
   } catch (error) {
-    debugPrint('FCM token: $error');
+    print('FCM_TOKEN_ERROR: $error');
     return null;
   }
 }
