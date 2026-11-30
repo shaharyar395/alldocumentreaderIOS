@@ -95,6 +95,20 @@ class PlatformBridge {
     }
   }
 
+  /// Asks iOS for the Apple push token and gives it to Firebase. [error] is Apple's reason
+  /// when the token does not arrive.
+  static Future<({bool ok, String? error})> registerApns() async {
+    if (!Platform.isIOS) return (ok: true, error: null);
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('registerApns');
+      final ok = raw?['ok'] == true;
+      final error = raw?['error'] as String?;
+      return (ok: ok, error: error);
+    } catch (error) {
+      return (ok: false, error: '$error');
+    }
+  }
+
   /// Android: asks the launcher to pin a shortcut that opens [path] in the app. The icon is the
   /// file type's icon ([kind] is a DocKind name: pdf, word, excel, ppt, txt, image, other).
   /// iOS: adds the file to the app icon's Home Screen quick actions (at most 4, newest first).

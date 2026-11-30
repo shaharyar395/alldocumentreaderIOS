@@ -1,4 +1,5 @@
 import Flutter
+import FirebaseCore
 import FirebaseInAppMessaging
 import FirebaseMessaging
 import MessageUI
@@ -21,7 +22,9 @@ import WidgetKit
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
     FiamGate.shared.install()
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    UIApplication.shared.registerForRemoteNotifications()
+    return launched
   }
 
   /// Apple's push token. Runner.entitlements is aps-environment development for Debug and Release,
@@ -32,8 +35,7 @@ import WidgetKit
     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
   ) {
     super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
-    Messaging.messaging().setAPNSToken(deviceToken, type: .sandbox)
-    NSLog("FCM_APNS: registered")
+    ApnsWait.shared.didRegister(deviceToken)
   }
 
   override func application(
@@ -41,7 +43,7 @@ import WidgetKit
     didFailToRegisterForRemoteNotificationsWithError error: Error
   ) {
     super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
-    NSLog("FCM_APNS_ERROR: %@", error.localizedDescription)
+    ApnsWait.shared.didFail(error)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -64,6 +66,8 @@ import WidgetKit
         PlatformBridge.pendingAction = nil
       case "appVersion":
         result(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+      case "registerApns":
+        ApnsWait.shared.register(result)
       case "installedFromAppStore":
         // App Store receipts are named "receipt". TestFlight uses "sandboxReceipt".
         // Xcode and sideload builds ship an embedded.mobileprovision.
@@ -1417,6 +1421,61 @@ extension PlatformBridge {
       return false
     }
     return true
+  }
+}
+
+/// Holds Apple's push token until Firebase can take it, and answers the FCM test button.
+private final class ApnsWait {
+  static let shared = ApnsWait()
+
+  private var token: Data?
+  private var failure: String?
+  private var pending: FlutterResult?
+  private var generation = 0
+
+  func register(_ result: @escaping FlutterResult) {
+    if let token {
+      apply(token)
+      result(["ok": true])
+      return
+    }
+    generation += 1
+    let gen = generation
+    pending = result
+    DispatchQueue.main.async {
+      UIApplication.shared.registerForRemoteNotifications()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+      guard let self, self.generation == gen, let pending = self.pending else { return }
+      self.pending = nil
+      let message = "Apple did not return a push token. Turn on Push Notifications for this App ID and use a provisioning profile that includes it."
+      NSLog("FCM_APNS_ERROR: %@", message)
+      pending(["ok": false, "error": message])
+    }
+  }
+
+  func didRegister(_ deviceToken: Data) {
+    token = deviceToken
+    failure = nil
+    apply(deviceToken)
+    NSLog("FCM_APNS: registered")
+    guard let pending else { return }
+    self.pending = nil
+    pending(["ok": true])
+  }
+
+  func didFail(_ error: Error) {
+    let text = error.localizedDescription
+    failure = text
+    NSLog("FCM_APNS_ERROR: %@", text)
+    guard let pending else { return }
+    self.pending = nil
+    pending(["ok": false, "error": text])
+  }
+
+  private func apply(_ deviceToken: Data) {
+    guard FirebaseApp.app() != nil else { return }
+    Messaging.messaging().setAPNSToken(deviceToken, type: .sandbox)
   }
 }
 

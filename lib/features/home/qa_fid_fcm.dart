@@ -7,6 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 
 /// TODO: QA_FID_FCM - Remove this file and the home overlay before the App Store release.
@@ -97,7 +98,7 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     final token = await _fcmToken();
     if (!context.mounted) return;
     if (token == null) {
-      showToast(context, 'FCM token not ready. In Xcode, copy the FCM_TOKEN line.');
+      showToast(context, 'FCM token not ready. In Xcode, copy the FCM_APNS_ERROR line.');
       return;
     }
     await Clipboard.setData(ClipboardData(text: token));
@@ -128,8 +129,13 @@ Future<String?> _fcmToken() async {
     await _firebaseReady();
     final messaging = FirebaseMessaging.instance;
     await messaging.requestPermission(alert: true, badge: true, sound: true);
+    final apns = await PlatformBridge.registerApns();
+    if (!apns.ok) {
+      print('FCM_APNS_ERROR: ${apns.error ?? 'Apple did not return a push token'}');
+      return null;
+    }
     Object? lastError;
-    for (var attempt = 0; attempt < 15; attempt++) {
+    for (var attempt = 0; attempt < 5; attempt++) {
       try {
         final token = await messaging.getToken();
         if (token != null && token.isNotEmpty) {
