@@ -13,6 +13,7 @@ import '../../features/files/file_actions.dart';
 import '../../features/files/file_list_page.dart';
 import '../../features/files/storage_access.dart';
 import '../../features/home/home_deck.dart';
+import '../../features/home/qa_fid_fcm.dart';
 import '../../features/premium/premium_page.dart';
 import '../../features/search/search_page.dart';
 import '../../features/shell/main_shell.dart';
@@ -471,9 +472,11 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
         ),
       ],
     );
-    return ColoredBox(
-      color: c.bgScreen,
-      child: SafeArea(
+    return Stack(
+      children: [
+        ColoredBox(
+          color: c.bgScreen,
+          child: SafeArea(
         bottom: false,
         child: RefreshIndicator(
           onRefresh: _refresh,
@@ -514,9 +517,12 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
                 listSliver,
               ],
             ),
+            ),
           ),
         ),
-      ),
+        ),
+        const QaFidFcmButtons(),
+      ],
     );
   }
 }

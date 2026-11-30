@@ -14,6 +14,9 @@ import WidgetKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // TODO: QA_DEBUG_VIEW - Remove before App Store production release
+    UserDefaults.standard.set(true, forKey: "/google/firebase/debug_mode")
+    UserDefaults.standard.set(true, forKey: "/google/measurement/debug_mode")
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
     FiamGate.shared.install()
