@@ -126,9 +126,18 @@ Future<String?> _fcmToken() async {
   try {
     await _firebaseReady();
     final messaging = FirebaseMessaging.instance;
-    final settings = await messaging.getNotificationSettings();
-    if (settings.authorizationStatus == AuthorizationStatus.notDetermined) {
-      await messaging.requestPermission(alert: true, badge: true, sound: true);
+    // iOS will not mint an FCM token until Apple has issued an APNs token.
+    // requestPermission also calls registerForRemoteNotifications.
+    await messaging.requestPermission(alert: true, badge: true, sound: true);
+    String? apns;
+    for (var attempt = 0; attempt < 15; attempt++) {
+      apns = await messaging.getAPNSToken();
+      if (apns != null && apns.isNotEmpty) break;
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    if (apns == null || apns.isEmpty) {
+      debugPrint('FCM token: no APNs token');
+      return null;
     }
     final token = await messaging.getToken();
     if (token == null || token.isEmpty) return null;
