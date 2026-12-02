@@ -41,6 +41,8 @@ class PlatformBridge {
           final action = call.arguments as String?;
           if (action != null && action.isNotEmpty) widgetAction.value = action;
         case 'onMediaChanged':
+        case 'onPhotosChanged':
+        case 'onLibraryForeground':
           mediaChanged.value++;
       }
     });
@@ -440,7 +442,57 @@ class PlatformBridge {
   /// iOS iCloud Drive: makes sure the file is on the phone (downloads a file that is only in
   /// iCloud, waiting up to 2 minutes). Always true on Android when the file exists. False when
   /// the file is gone or could not be downloaded.
+  /// Photo-library ids (`/ph/...`) become a real file path after [ensureLocal].
+  static final Map<String, String> _photoFiles = {};
+
+  static String readableFile(String path) => _photoFiles[path] ?? path;
+
+  static Future<Uint8List?> photoThumb(String path) async {
+    if (!Platform.isIOS || !path.startsWith('/ph/')) return null;
+    try {
+      return await _channel.invokeMethod<Uint8List>('photoThumb', {'path': path});
+    } catch (error) {
+      debugPrint('photo thumb: $error');
+      return null;
+    }
+  }
+
+  static Future<Map<String, Object?>> iosAccessState() async {
+    if (!Platform.isIOS) return const {};
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>('iosAccessState');
+      return {
+        'photo': raw?['photo']?.toString() ?? '',
+        'folders': raw?['folders'] is num ? (raw?['folders'] as num).toInt() : 0,
+        'bookmarkExpired': raw?['bookmarkExpired'] == true,
+      };
+    } catch (error) {
+      debugPrint('ios access: $error');
+      return const {};
+    }
+  }
+
+  static Future<void> presentLimitedPhotoLibrary() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('presentLimitedPhotoLibrary');
+    } catch (error) {
+      debugPrint('limited photos: $error');
+    }
+  }
+
   static Future<bool> ensureLocal(String path) async {
+    if (path.startsWith('/ph/')) {
+      try {
+        final local = await _channel.invokeMethod<String>('materializePhoto', {'path': path});
+        if (local == null || local.isEmpty) return false;
+        _photoFiles[path] = local;
+        return File(local).existsSync();
+      } catch (error) {
+        debugPrint('photo file: $error');
+        return false;
+      }
+    }
     if (!Platform.isIOS) return File(path).existsSync();
     try {
       return await _channel.invokeMethod<bool>('ensureLocal', {'path': path}) ?? File(path).existsSync();

@@ -230,6 +230,21 @@ import WidgetKit
         PlatformBridge.scanForLibrary(extensions: Set(names.map { $0.lowercased() })) { files in
           result(files)
         }
+      case "iosAccessState":
+        result(PlatformBridge.accessState())
+      case "photoThumb":
+        let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
+        PhotoHub.shared.thumbnail(path: path) { data in result(data) }
+      case "materializePhoto":
+        let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
+        PhotoHub.shared.materialize(path: path) { file in result(file) }
+      case "presentLimitedPhotoLibrary":
+        guard let top = PlatformBridge.topController() else {
+          result(false)
+          return
+        }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
+        result(true)
       case "removeIosFolder":
         let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
         PlatformBridge.removeFolder(path)
@@ -389,13 +404,10 @@ enum PlatformBridge {
     }
   }
 
-  /// A file from "Open in" / Files. A file that is already in the app's Documents folder is
-  /// opened where it is; anything else is copied into Documents/library/import: a copy with the
-  /// same name and size is reused, otherwise the name becomes "name (n).ext"; a name without an
-  /// extension gets one from the file's type.
+  /// A file from "Open in" / Files. A file the app can keep open is bookmarked and edited in
+  /// place. Mail and other temporary URLs are still copied into Documents/library/import.
   static func accept(url: URL, deliverNow: Bool) {
     let accessing = url.startAccessingSecurityScopedResource()
-    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
     let fm = FileManager.default
     let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let docsPath = docs.resolvingSymlinksInPath().path
@@ -403,7 +415,17 @@ enum PlatformBridge {
     var delivered: String?
     if url.isFileURL, sourcePath.hasPrefix(docsPath + "/"), !sourcePath.contains("/Inbox/") {
       delivered = url.path
+      if accessing { url.stopAccessingSecurityScopedResource() }
+    } else if accessing, let data = bookmarkData(for: url) {
+      var saved = (UserDefaults.standard.array(forKey: filesKey) as? [Data]) ?? []
+      let path = url.standardizedFileURL.path
+      saved.removeAll { resolve($0)?.url.standardizedFileURL.path == path }
+      saved.append(data)
+      UserDefaults.standard.set(saved, forKey: filesKey)
+      openFiles[path] = url
+      delivered = path
     } else {
+      if accessing { url.stopAccessingSecurityScopedResource() }
       let dir = docs.appendingPathComponent("library/import", isDirectory: true)
       try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
       var name = url.lastPathComponent.isEmpty ? "document" : url.lastPathComponent
@@ -534,6 +556,10 @@ enum PlatformBridge {
   /// file that is not downloaded (or out of date) is downloaded first. False when it is gone
   /// or the download did not finish within [timeout] seconds.
   static func ensureLocal(path: String, timeout: TimeInterval = 120, done: @escaping (Bool) -> Void) {
+    if path.hasPrefix("/ph/") {
+      PhotoHub.shared.materialize(path: path) { file in done(file != nil) }
+      return
+    }
     let url = URL(fileURLWithPath: path)
     let fm = FileManager.default
     func status() -> (ubiquitous: Bool, current: Bool) {
@@ -747,7 +773,10 @@ enum PlatformBridge {
   /// Folders picked by the user, as bookmarks (kept across launches). While the app runs, access to
   /// each one stays open, so Flutter can list, open, rename and delete the real files in place.
   private static let foldersKey = "ios_folder_bookmarks"
+  private static let filesKey = "ios_file_bookmarks"
   private static var openFolders: [String: URL] = [:]
+  private static var openFiles: [String: URL] = [:]
+  private static var bookmarkExpired = false
   private static var folderPicker: FolderPickerDelegate?
 
   static func pickFolder(_ done: @escaping (String?) -> Void) {
@@ -755,27 +784,22 @@ enum PlatformBridge {
       done(nil)
       return
     }
-    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
     picker.allowsMultipleSelection = true
-    // No starting directory: that opened the app's own Documents folder, so Allow granted an
-    // empty sandbox folder and the phone's files never appeared. Browse is On My iPhone,
-    // Downloads and iCloud Drive. Settings lists the grant under Privacy → Files and Folders.
+    // No directoryURL: that opened the app's own empty Documents folder. Browse is where
+    // On My iPhone, Downloads and iCloud Drive are. The grant is listed under Files and Folders.
     let delegate = FolderPickerDelegate { urls in
       PlatformBridge.folderPicker = nil
       var granted: String?
       for url in urls {
-        let accessing = url.startAccessingSecurityScopedResource()
+        // A folder outside the sandbox only stays readable when this returns true.
+        guard url.startAccessingSecurityScopedResource() else { continue }
         if let data = PlatformBridge.bookmarkData(for: url) {
           var saved = (UserDefaults.standard.array(forKey: PlatformBridge.foldersKey) as? [Data]) ?? []
-          // the same folder picked again replaces its old bookmark
           saved.removeAll { PlatformBridge.resolve($0)?.url.standardizedFileURL.path == url.standardizedFileURL.path }
           saved.append(data)
           UserDefaults.standard.set(saved, forKey: PlatformBridge.foldersKey)
-        } else if !accessing {
-          continue
         }
-        // Keep the picker URL itself. A path rebuilt later is not security-scoped, so listing it
-        // from Dart sees nothing even though the user tapped Open.
         let path = url.standardizedFileURL.path
         PlatformBridge.openFolders[path] = url
         if granted == nil { granted = path }
@@ -796,7 +820,12 @@ enum PlatformBridge {
     var changed = false
     for (i, data) in saved.enumerated().reversed() {
       let resolved = resolve(data)
-      guard let url = resolved?.url else { continue }
+      guard let url = resolved?.url else {
+        saved.remove(at: i)
+        changed = true
+        bookmarkExpired = true
+        continue
+      }
       let path = url.standardizedFileURL.path
       if openFolders[path] == nil {
         // false means this URL is already scoped, or the picker URL is held under another path.
@@ -825,23 +854,17 @@ enum PlatformBridge {
 
   private static func resolve(_ data: Data) -> (url: URL, stale: Bool)? {
     var stale = false
-    // withSecurityScope is what lets the app list the folder again after the next launch.
-    if let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) {
-      return (url, stale)
-    }
-    stale = false
+    // iOS document bookmarks restore the picker grant without the macOS .withSecurityScope flag.
     guard let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) else {
       return nil
     }
     return (url, stale)
   }
 
-  /// A bookmark the app can resolve after the next launch. The security-scoped one is the grant;
-  /// some folders only accept the smaller one.
+  /// A bookmark the app can resolve after the next launch. A normal document bookmark keeps the
+  /// grant. .minimalBookmark does not survive a force-quit, so it is only the fallback.
+  /// .withSecurityScope is macOS-only and is not used.
   private static func bookmarkData(for url: URL) -> Data? {
-    if let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-      return data
-    }
     if let data = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
       return data
     }
@@ -853,63 +876,110 @@ enum PlatformBridge {
   /// (8 levels, same as the Android storage walk) is returned for the lists.
   static func scanPickedFolders(extensions: Set<String>) -> [[String: Any]] {
     _ = folders()
+    restoreOpenedFiles()
     let roots = Array(openFolders.values)
     let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.standardizedFileURL.path
     var files: [[String: Any]] = []
     let skip = Set(["library", "signatures", "tpl_images", "tessdata", "Inbox"])
     for root in roots {
-      collect(url: root, extensions: extensions, depth: 0, maxDepth: 8, docs: docs, skip: skip, into: &files)
+      collect(url: root, extensions: extensions, maxDepth: 8, docs: docs, skip: skip, into: &files)
+      if files.count >= 8000 { break }
+    }
+    for url in openFiles.values {
+      appendFile(url, extensions: extensions, into: &files)
       if files.count >= 8000 { break }
     }
     return files
   }
 
+  /// Security-scoped files opened from another app, restored after the next launch.
+  private static func restoreOpenedFiles() {
+    var saved = (UserDefaults.standard.array(forKey: filesKey) as? [Data]) ?? []
+    var changed = false
+    for (i, data) in saved.enumerated().reversed() {
+      guard let resolved = resolve(data) else {
+        saved.remove(at: i)
+        changed = true
+        bookmarkExpired = true
+        continue
+      }
+      let url = resolved.url
+      let path = url.standardizedFileURL.path
+      if openFiles[path] == nil {
+        _ = url.startAccessingSecurityScopedResource()
+        openFiles[path] = url
+      }
+      if resolved.stale, let fresh = bookmarkData(for: url) {
+        saved[i] = fresh
+        changed = true
+      }
+    }
+    if changed { UserDefaults.standard.set(saved, forKey: filesKey) }
+  }
+
+  /// One coordinated walk of a granted folder. Hidden app folders under Documents are skipped.
   private static func collect(
     url: URL,
     extensions: Set<String>,
-    depth: Int,
     maxDepth: Int,
     docs: String?,
     skip: Set<String>,
     into files: inout [[String: Any]]
   ) {
-    if depth > maxDepth || files.count >= 8000 { return }
-    let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
-    let children = childURLs(at: url, keys: Array(keys))
-    if children.isEmpty { return }
-    let parent = url.standardizedFileURL.path
-    for item in children {
-      if files.count >= 8000 { return }
-      let name = item.lastPathComponent
-      let values = try? item.resourceValues(forKeys: keys)
-      var isDir = values?.isDirectory ?? false
-      if values?.isDirectory == nil {
-        var flag = ObjCBool(false)
-        if FileManager.default.fileExists(atPath: item.path, isDirectory: &flag) { isDir = flag.boolValue }
+    if files.count >= 8000 { return }
+    _ = url.startAccessingSecurityScopedResource()
+    var error: NSError?
+    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readURL in
+      let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+      guard let enumerator = FileManager.default.enumerator(
+        at: readURL,
+        includingPropertiesForKeys: keys,
+        options: [],
+        errorHandler: { _, _ in true }
+      ) else { return }
+      let rootCount = readURL.standardizedFileURL.pathComponents.count
+      for case let item as URL in enumerator {
+        if files.count >= 8000 { break }
+        let depth = item.standardizedFileURL.pathComponents.count - rootCount
+        let name = item.lastPathComponent
+        let values = try? item.resourceValues(forKeys: Set(keys))
+        let isDir = values?.isDirectory ?? false
+        if isDir {
+          let parent = item.deletingLastPathComponent().standardizedFileURL.path
+          if name.hasPrefix(".") || depth > maxDepth || (docs != nil && parent == docs && skip.contains(name)) {
+            enumerator.skipDescendants()
+          }
+          continue
+        }
+        if depth > maxDepth { continue }
+        appendFile(item, extensions: extensions, values: values, into: &files)
       }
-      if isDir {
-        if name.hasPrefix(".") { continue }
-        if docs != nil && parent == docs && skip.contains(name) { continue }
-        collect(url: item, extensions: extensions, depth: depth + 1, maxDepth: maxDepth, docs: docs, skip: skip, into: &files)
-        continue
-      }
-      var shown = name
-      var path = item.path
-      if name.hasPrefix(".") {
-        guard let real = icloudRealName(name) else { continue }
-        shown = real
-        path = item.deletingLastPathComponent().appendingPathComponent(real).path
-      }
-      let ext = (shown as NSString).pathExtension.lowercased()
-      if !extensions.contains(ext) { continue }
-      var size = values?.fileSize ?? 0
-      if size <= 0, let attrs = try? FileManager.default.attributesOfItem(atPath: item.path),
-         let number = attrs[.size] as? NSNumber {
-        size = number.intValue
-      }
-      let modified = Int((values?.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000)
-      files.append(["path": path, "size": max(size, 0), "modified": modified])
     }
+  }
+
+  private static func appendFile(
+    _ item: URL,
+    extensions: Set<String>,
+    values: URLResourceValues? = nil,
+    into files: inout [[String: Any]]
+  ) {
+    if files.count >= 8000 { return }
+    var shown = item.lastPathComponent
+    var path = item.path
+    if shown.hasPrefix(".") {
+      guard let real = icloudRealName(shown) else { return }
+      shown = real
+      path = item.deletingLastPathComponent().appendingPathComponent(real).path
+    }
+    let ext = (shown as NSString).pathExtension.lowercased()
+    if !extensions.contains(ext) { return }
+    var size = values?.fileSize ?? 0
+    if size <= 0, let attrs = try? FileManager.default.attributesOfItem(atPath: item.path),
+       let number = attrs[.size] as? NSNumber {
+      size = number.intValue
+    }
+    let modified = Int((values?.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000)
+    files.append(["path": path, "size": max(size, 0), "modified": modified])
   }
 
   /// Lists a security-scoped folder. A plain listing throws for some iPhone folders; the
@@ -971,6 +1041,22 @@ enum PlatformBridge {
 
   /// The system photo prompt. Called after the user picks a folder, so images are included in the
   /// scan that follows. Does nothing when the user has already answered.
+  static func accessState() -> [String: Any] {
+    let photo: String
+    switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+    case .authorized: photo = "authorized"
+    case .limited: photo = "limited"
+    case .denied, .restricted: photo = "denied"
+    case .notDetermined: photo = "notDetermined"
+    @unknown default: photo = "notDetermined"
+    }
+    return ["photo": photo, "folders": folders().count, "bookmarkExpired": bookmarkExpired]
+  }
+
+  static func noteForeground() {
+    channel?.invokeMethod("onLibraryForeground", arguments: nil)
+  }
+
   static func allowPhotos(_ done: @escaping () -> Void) {
     let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     guard status == .notDetermined else {
@@ -982,88 +1068,12 @@ enum PlatformBridge {
     }
   }
 
-  /// Images on this iPhone (Camera Roll, screenshots, saved photos), as real file paths the lists
-  /// can open. A temporary photo-library URL is linked into the app so it still exists next launch.
+  /// Images and screenshots as library ids. List cells load a small thumbnail; the full
+  /// photo is written only when the user opens it.
   private static func scanPhotos(extensions: Set<String>, limit: Int) -> [[String: Any]] {
     if limit <= 0 { return [] }
-    let options = PHFetchOptions()
-    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-    options.fetchLimit = min(limit, 2000)
-    let assets = PHAsset.fetchAssets(with: .image, options: options)
-    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-    let cache = support?.appendingPathComponent("photos", isDirectory: true)
-    if let cache { try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true) }
-    let box = PhotoScan()
-    let group = DispatchGroup()
-    let gate = DispatchSemaphore(value: 6)
-    let deadline = Date().addingTimeInterval(25)
-    assets.enumerateObjects { asset, _, stop in
-      if Date() > deadline {
-        stop.pointee = true
-        return
-      }
-      box.lock.lock()
-      let full = box.files.count >= limit
-      box.lock.unlock()
-      if full {
-        stop.pointee = true
-        return
-      }
-      if gate.wait(timeout: .now() + 8) == .timedOut {
-        stop.pointee = true
-        return
-      }
-      group.enter()
-      let editing = PHContentEditingInputRequestOptions()
-      editing.isNetworkAccessAllowed = false
-      DispatchQueue.main.async {
-        asset.requestContentEditingInput(with: editing) { input, _ in
-          defer {
-            gate.signal()
-            group.leave()
-          }
-          guard let url = input?.fullSizeImageURL else { return }
-          let ext = url.pathExtension.lowercased()
-          if !extensions.contains(ext) { return }
-          let path = stablePhotoPath(url, asset: asset, cache: cache)
-          var size = 0
-          if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-             let number = attrs[.size] as? NSNumber {
-            size = number.intValue
-          }
-          let modified = Int((asset.creationDate ?? Date()).timeIntervalSince1970 * 1000)
-          let row: [String: Any] = ["path": path, "size": max(size, 0), "modified": modified]
-          box.lock.lock()
-          if box.open && box.files.count < limit { box.files.append(row) }
-          box.lock.unlock()
-        }
-      }
-    }
-    _ = group.wait(timeout: .now() + 8)
-    box.lock.lock()
-    box.open = false
-    let files = box.files
-    box.lock.unlock()
-    return files
-  }
-
-  /// Keeps a photo path that the photo library would delete when the editing input is released.
-  private static func stablePhotoPath(_ url: URL, asset: PHAsset, cache: URL?) -> String {
-    let path = url.path
-    if !path.contains("/tmp/") && !path.contains("/Caches/") && !path.contains("/Temporary") {
-      if FileManager.default.fileExists(atPath: path) { return path }
-    }
-    guard let cache else { return path }
-    let ext = url.pathExtension
-    let id = asset.localIdentifier.replacingOccurrences(of: "/", with: "_")
-    let dest = cache.appendingPathComponent(id).appendingPathExtension(ext)
-    if FileManager.default.fileExists(atPath: dest.path) { return dest.path }
-    do {
-      try FileManager.default.linkItem(at: url, to: dest)
-    } catch {
-      try? FileManager.default.copyItem(at: url, to: dest)
-    }
-    return FileManager.default.fileExists(atPath: dest.path) ? dest.path : path
+    PhotoHub.shared.start()
+    return PhotoHub.shared.index(extensions: extensions, limit: min(limit, 2000))
   }
 
   /// ".Name.ext.icloud" → "Name.ext" (a file iCloud has not downloaded yet).
@@ -1086,11 +1096,151 @@ enum PlatformBridge {
   }
 }
 
-/// Photos collected by one scan. Late callbacks stop writing once the scan has returned.
-private final class PhotoScan {
-  let lock = NSLock()
-  var files: [[String: Any]] = []
-  var open = true
+/// Lets a photo thumbnail answer the method channel once.
+private final class PhotoOnce {
+  private let lock = NSLock()
+  private var sent = false
+  func claim() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if sent { return false }
+    sent = true
+    return true
+  }
+}
+
+/// Photo library index, small thumbnails, and a full-file export only when a photo is opened.
+final class PhotoHub: NSObject, PHPhotoLibraryChangeObserver {
+  static let shared = PhotoHub()
+  private let thumbs = PHCachingImageManager()
+  private var started = false
+
+  func start() {
+    if started { return }
+    started = true
+    PHPhotoLibrary.shared().register(self)
+  }
+
+  func photoLibraryDidChange(_ changeInstance: PHChange) {
+    DispatchQueue.main.async {
+      PlatformBridge.channel?.invokeMethod("onPhotosChanged", arguments: nil)
+    }
+  }
+
+  func index(extensions: Set<String>, limit: Int) -> [[String: Any]] {
+    let options = PHFetchOptions()
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    options.fetchLimit = limit
+    let assets = PHAsset.fetchAssets(with: .image, options: options)
+    var files: [[String: Any]] = []
+    let scale = CGSize(width: 84 * UIScreen.main.scale, height: 84 * UIScreen.main.scale)
+    let request = PHImageRequestOptions()
+    request.deliveryMode = .fastFormat
+    request.resizeMode = .fast
+    request.isNetworkAccessAllowed = true
+    var batch: [PHAsset] = []
+    assets.enumerateObjects { asset, _, stop in
+      if files.count >= limit {
+        stop.pointee = true
+        return
+      }
+      let resources = PHAssetResource.assetResources(for: asset)
+      let resource = resources.first { $0.type == .photo || $0.type == .fullSizePhoto } ?? resources.first
+      var name = resource?.originalFilename ?? "IMG.jpg"
+      if (name as NSString).pathExtension.isEmpty { name += ".jpg" }
+      let ext = (name as NSString).pathExtension.lowercased()
+      if !extensions.contains(ext) { return }
+      let encoded = asset.localIdentifier.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? asset.localIdentifier
+      let safeName = name.replacingOccurrences(of: "/", with: "_")
+      let path = "/ph/\(encoded)/\(safeName)"
+      let modified = Int((asset.creationDate ?? Date()).timeIntervalSince1970 * 1000)
+      files.append(["path": path, "size": 0, "modified": modified])
+      batch.append(asset)
+      if batch.count == 40 {
+        self.thumbs.startCachingImages(for: batch, targetSize: scale, contentMode: .aspectFill, options: request)
+        batch.removeAll()
+      }
+    }
+    if !batch.isEmpty {
+      thumbs.startCachingImages(for: batch, targetSize: scale, contentMode: .aspectFill, options: request)
+    }
+    return files
+  }
+
+  func thumbnail(path: String, done: @escaping (FlutterStandardTypedData?) -> Void) {
+    guard let asset = asset(for: path) else {
+      done(nil)
+      return
+    }
+    let scale = UIScreen.main.scale
+    let size = CGSize(width: 84 * scale, height: 84 * scale)
+    let options = PHImageRequestOptions()
+    options.deliveryMode = .opportunistic
+    options.resizeMode = .fast
+    options.isNetworkAccessAllowed = true
+    options.isSynchronous = false
+    let gate = PhotoOnce()
+    thumbs.requestImage(for: asset, targetSize: size, contentMode: .aspectFill, options: options) { image, info in
+      let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+      let failed = info?[PHImageErrorKey] != nil || (info?[PHImageCancelledKey] as? Bool) == true
+      if degraded && !failed { return }
+      guard gate.claim() else { return }
+      guard let image, let data = image.jpegData(compressionQuality: 0.72) else {
+        done(nil)
+        return
+      }
+      done(FlutterStandardTypedData(bytes: data))
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+      guard gate.claim() else { return }
+      done(nil)
+    }
+  }
+
+  /// Writes the full photo (iCloud included) and coordinates the write so the file stays consistent.
+  func materialize(path: String, done: @escaping (String?) -> Void) {
+    guard let asset = asset(for: path) else {
+      done(nil)
+      return
+    }
+    let ext = (path as NSString).pathExtension
+    let id = asset.localIdentifier.replacingOccurrences(of: "/", with: "_")
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    let dir = support?.appendingPathComponent("photos", isDirectory: true)
+    if let dir { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+    guard let dest = dir?.appendingPathComponent(id).appendingPathExtension(ext) else {
+      done(nil)
+      return
+    }
+    if FileManager.default.fileExists(atPath: dest.path),
+       let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber),
+       size.intValue > 0 {
+      done(dest.path)
+      return
+    }
+    let options = PHImageRequestOptions()
+    options.isNetworkAccessAllowed = true
+    options.deliveryMode = .highQualityFormat
+    options.version = .current
+    PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+      guard let data else {
+        done(nil)
+        return
+      }
+      var error: NSError?
+      NSFileCoordinator().coordinate(writingItemAt: dest, options: .forReplacing, error: &error) { url in
+        try? data.write(to: url, options: .atomic)
+      }
+      done(FileManager.default.fileExists(atPath: dest.path) ? dest.path : nil)
+    }
+  }
+
+  private func asset(for path: String) -> PHAsset? {
+    let parts = path.split(separator: "/").map(String.init)
+    guard parts.count >= 3, parts[0] == "ph" else { return nil }
+    let id = parts[1].removingPercentEncoding ?? parts[1]
+    return PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+  }
 }
 
 /// Delegate of the "pick a folder" document picker (kept alive by PlatformBridge while it is open).

@@ -23,6 +23,7 @@ import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
 import '../../services/app_analytics.dart';
+import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../../widgets/file_row.dart';
 import '../../widgets/home_art.dart';
@@ -61,6 +62,8 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
   /// Storage access (null until checked). Android: "All files access" / the storage permission;
   /// iOS: at least one folder picked in Files. iOS works without it ([_usable]).
   bool? _access;
+  String _photoAccess = '';
+  bool _bookmarkExpired = false;
   bool _started = false;
   bool _hintsSent = false;
 
@@ -191,10 +194,18 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
   /// Directories → Storage → "Add folder" remain.
   Future<void> _onAccessMaybeChanged({bool resumed = false, bool prompt = true}) async {
     final access = await hasStorageAccess();
+    final state = Platform.isIOS ? await PlatformBridge.iosAccessState() : null;
     if (!mounted) return;
     final scope = AppScope.of(context);
     final library = scope.library;
-    if (_access != access) setState(() => _access = access);
+    if (_access != access || state != null) {
+      setState(() {
+        _access = access;
+        _photoAccess = state?['photo'] as String? ?? '';
+        _bookmarkExpired = state?['bookmarkExpired'] == true;
+      });
+    }
+    if (Platform.isIOS) library.startWatching();
     if (access) {
       _closeDialog();
       library.startWatching();
@@ -326,6 +337,60 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
     await library.rescan();
     if (!mounted) return;
     showToast(context, s.t('filesRefreshed'));
+  }
+
+  /// Non-blocking hint: pick a folder, restore an expired grant, or fix photo access.
+  Widget? _iosBanner(S s) {
+    if (!Platform.isIOS) return null;
+    final c = NC.of(context);
+    final lines = <Widget>[];
+    if (_bookmarkExpired || _access == false) {
+      lines.add(Text(
+        _bookmarkExpired ? s.t('iosBookmarkExpired') : s.t('iosFolderHint'),
+        style: TextStyle(fontSize: 13, height: 1.3, color: c.textSecondary),
+      ));
+      lines.add(Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton(
+          onPressed: _showAccessDialog,
+          child: Text(s.t('grantAccess')),
+        ),
+      ));
+    }
+    if (_photoAccess == 'limited') {
+      lines.add(Text(s.t('iosPhotosLimited'), style: TextStyle(fontSize: 13, height: 1.3, color: c.textSecondary)));
+      lines.add(Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton(
+          onPressed: () async {
+            await PlatformBridge.presentLimitedPhotoLibrary();
+            if (mounted) unawaited(_onAccessMaybeChanged(prompt: false));
+          },
+          child: Text(s.t('iosPhotosManage')),
+        ),
+      ));
+    } else if (_photoAccess == 'denied') {
+      lines.add(Text(s.t('iosPhotosDenied'), style: TextStyle(fontSize: 13, height: 1.3, color: c.textSecondary)));
+      lines.add(Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton(
+          onPressed: PlatformBridge.openAppDetails,
+          child: Text(s.t('iosPhotosSettings')),
+        ),
+      ));
+    }
+    if (lines.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Material(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: lines),
+        ),
+      ),
+    );
   }
 
   String _filesText(S s, int n) => n == 1 ? s.t('homeFilesOne', {'count': '1'}) : s.t('homeFilesMany', {'count': '$n'});
@@ -514,6 +579,8 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
                     ),
                   ),
                 ),
+                if (Platform.isIOS && _iosBanner(s) != null)
+                  SliverToBoxAdapter(child: _iosBanner(s)),
                 listSliver,
               ],
             ),

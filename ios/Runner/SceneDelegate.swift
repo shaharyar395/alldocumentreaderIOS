@@ -21,6 +21,11 @@ class SceneDelegate: FlutterSceneDelegate {
     }
   }
 
+  override func sceneDidBecomeActive(_ scene: UIScene) {
+    super.sceneDidBecomeActive(scene)
+    PlatformBridge.noteForeground()
+  }
+
   override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     super.scene(scene, openURLContexts: URLContexts)
     for context in URLContexts {

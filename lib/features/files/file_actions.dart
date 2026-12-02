@@ -32,10 +32,11 @@ import 'files_ui.dart';
 Future<void> openEntry(BuildContext context, DocEntry entry, {String source = 'home'}) async {
   final scope = AppScope.of(context);
   final library = scope.library;
-  final path = entry.fullPath;
-  // iOS iCloud Drive: a file that is only in iCloud is downloaded first
+  // iOS iCloud Drive: a file that is only in iCloud is downloaded first.
+  // A photo-library id is written to a real file only here, not while the list is on screen.
   if (!await ensureLocalFiles(context, [entry])) return;
   if (!context.mounted) return;
+  final path = PlatformBridge.readableFile(entry.fullPath);
   if (!File(path).existsSync()) {
     showToast(context, S.of(context).t('fileGone'));
     return;
@@ -46,7 +47,8 @@ Future<void> openEntry(BuildContext context, DocEntry entry, {String source = 'h
     await library.markOpened(entry);
     if (!context.mounted) return;
     final fresh = library.entries.cast<DocEntry?>().firstWhere((e) => e?.id == entry.id, orElse: () => entry)!;
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ReaderPage(entry: fresh, source: source)));
+    final opened = path == fresh.fullPath ? fresh : fresh.copyWith(relativePath: path);
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ReaderPage(entry: opened, source: source)));
     return;
   }
   if (Platform.isIOS && await PlatformBridge.quickLook(path)) {
@@ -181,7 +183,8 @@ Future<void> shareEntries(BuildContext context, List<DocEntry> entries, {Rect? o
   if (!context.mounted) return;
   final files = [
     for (final entry in entries)
-      if (File(entry.fullPath).existsSync()) XFile(entry.fullPath),
+      if (File(PlatformBridge.readableFile(entry.fullPath)).existsSync())
+        XFile(PlatformBridge.readableFile(entry.fullPath)),
   ];
   if (files.isEmpty) {
     showToast(context, S.of(context).t('fileGone'));
@@ -719,9 +722,9 @@ TextSpan _quotedInPrimary(String text, Color primary) {
 /// picker (Google Drive is one of its locations); a failure shows "Couldn't save to Google Drive".
 Future<void> saveToDrive(BuildContext context, DocEntry entry) async {
   final s = S.of(context);
-  final path = entry.fullPath;
   if (!await ensureLocalFiles(context, [entry])) return;
   if (!context.mounted) return;
+  final path = PlatformBridge.readableFile(entry.fullPath);
   if (!File(path).existsSync()) {
     showToast(context, s.t('fileGone'));
     return;

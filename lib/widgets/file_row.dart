@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../core/format.dart';
+import '../services/platform_bridge.dart';
 import '../data/doc_entry.dart';
 import '../l10n/s.dart';
 import '../native/native_colors.dart';
@@ -201,7 +205,9 @@ class _FileRowState extends State<FileRow> with SingleTickerProviderStateMixin {
             padding: const EdgeInsetsDirectional.only(start: 12, end: 4),
             child: Row(
               children: [
-                FileKindIcon(kind: entry.kind, size: 42),
+                entry.kind == DocKind.image && entry.fullPath.startsWith('/ph/')
+                    ? _PhotoThumb(path: entry.fullPath, size: 42)
+                    : FileKindIcon(kind: entry.kind, size: 42),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -527,4 +533,42 @@ class FileKindIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => NativeIcon(drawableOf(kind), size: size);
+}
+
+/// A photo-library thumbnail at list size. The full image is not decoded here.
+class _PhotoThumb extends StatefulWidget {
+  const _PhotoThumb({required this.path, required this.size});
+
+  final String path;
+  final double size;
+
+  @override
+  State<_PhotoThumb> createState() => _PhotoThumbState();
+}
+
+class _PhotoThumbState extends State<_PhotoThumb> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final bytes = await PlatformBridge.photoThumb(widget.path);
+    if (!mounted || bytes == null) return;
+    setState(() => _bytes = bytes);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    final size = widget.size;
+    if (bytes == null) return FileKindIcon(kind: DocKind.image, size: size);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Image.memory(bytes, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
+    );
+  }
 }

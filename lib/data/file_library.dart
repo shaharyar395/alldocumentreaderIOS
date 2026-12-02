@@ -402,6 +402,10 @@ class FileLibrary extends ChangeNotifier {
     final next = <DocEntry>[];
     final refs = <String>{};
     for (final e in snapshot) {
+      if (Platform.isIOS && e.relativePath.startsWith('/ph/')) {
+        if (refs.add(e.relativePath)) next.add(e);
+        continue;
+      }
       FileStat stat;
       try {
         stat = await File(e.fullPath).stat();
