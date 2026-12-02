@@ -447,6 +447,17 @@ class PlatformBridge {
 
   static String readableFile(String path) => _photoFiles[path] ?? path;
 
+  /// iOS: JPEG bytes Flutter can draw for a photo-library id or an image file (HEIC included).
+  static Future<Uint8List?> imagePreview(String path) async {
+    if (!Platform.isIOS || path.isEmpty) return null;
+    try {
+      return await _channel.invokeMethod<Uint8List>('imagePreview', {'path': path});
+    } catch (error) {
+      debugPrint('image preview: $error');
+      return null;
+    }
+  }
+
   static Future<Uint8List?> photoThumb(String path) async {
     if (!Platform.isIOS || !path.startsWith('/ph/')) return null;
     try {

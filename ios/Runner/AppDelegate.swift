@@ -239,6 +239,10 @@ import WidgetKit
       case "materializePhoto":
         let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
         PhotoHub.shared.materialize(path: path) { file in result(file) }
+      case "imagePreview":
+        // Any photo the library or a folder can read, as JPEG Flutter can draw (HEIC included).
+        let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
+        PhotoHub.shared.previewJpeg(path: path) { data in result(data) }
       case "presentLimitedPhotoLibrary":
         guard let top = PlatformBridge.topController() else {
           result(false)
@@ -1195,6 +1199,50 @@ final class PhotoHub: NSObject, PHPhotoLibraryChangeObserver {
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
       guard gate.claim() else { return }
       done(nil)
+    }
+  }
+
+  /// A JPEG Flutter can draw for a photo-library id or a file on disk. HEIC, HEIF, WebP, GIF,
+  /// BMP and TIFF are included, because the Flutter image decoder rejects several of them.
+  func previewJpeg(path: String, done: @escaping (FlutterStandardTypedData?) -> Void) {
+    let finish: (Data?) -> Void = { data in
+      DispatchQueue.main.async {
+        done(data.map { FlutterStandardTypedData(bytes: $0) })
+      }
+    }
+    if path.hasPrefix("/ph/") {
+      guard let asset = asset(for: path) else {
+        finish(nil)
+        return
+      }
+      let options = PHImageRequestOptions()
+      options.isNetworkAccessAllowed = true
+      options.deliveryMode = .highQualityFormat
+      options.resizeMode = .fast
+      options.version = .current
+      let gate = PhotoOnce()
+      let side = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale * 2
+      let target = CGSize(width: min(side, 4096), height: min(side, 4096))
+      PHImageManager.default().requestImage(for: asset, targetSize: target, contentMode: .aspectFit, options: options) { image, info in
+        let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+        let failed = info?[PHImageErrorKey] != nil || (info?[PHImageCancelledKey] as? Bool) == true
+        if degraded && !failed { return }
+        guard gate.claim() else { return }
+        finish(image?.jpegData(compressionQuality: 0.92))
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+        guard gate.claim() else { return }
+        finish(nil)
+      }
+      return
+    }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let image = UIImage(contentsOfFile: path)
+      if let jpeg = image?.jpegData(compressionQuality: 0.92) {
+        finish(jpeg)
+        return
+      }
+      finish(try? Data(contentsOf: URL(fileURLWithPath: path)))
     }
   }
 

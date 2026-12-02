@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/platform_bridge.dart';
+
 import '../../app_scope.dart';
 import '../../data/doc_entry.dart';
 import '../../l10n/s.dart';
@@ -35,6 +37,43 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   bool _chrome = true;
   bool _barsHidden = false;
   bool _converting = false;
+  Uint8List? _bytes;
+  bool _loadingImage = true;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadImage();
+  }
+
+  /// Photo-library items are not files (`/ph/...`), and iPhone photos are often HEIC, which
+  /// Flutter's decoder rejects. iOS draws them through UIImage and hands back a JPEG.
+  Future<void> _loadImage() async {
+    final source = _entry.fullPath;
+    final readable = PlatformBridge.readableFile(source);
+    Uint8List? bytes;
+    if (Platform.isIOS) {
+      bytes = await PlatformBridge.imagePreview(source);
+      if ((bytes == null || bytes.isEmpty) && readable != source) {
+        bytes = await PlatformBridge.imagePreview(readable);
+      }
+    }
+    if (bytes == null || bytes.isEmpty) {
+      try {
+        final file = File(readable);
+        if (await file.exists()) bytes = await file.readAsBytes();
+      } catch (_) {
+        bytes = null;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _bytes = (bytes == null || bytes.isEmpty) ? null : bytes;
+      _failed = bytes == null || bytes.isEmpty;
+      _loadingImage = false;
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -42,7 +81,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     final library = AppScope.of(context).library;
     for (final entry in library.entries) {
       if (entry.id == _entry.id) {
-        _entry = entry;
+        _entry = _opened(entry);
         break;
       }
     }
@@ -87,7 +126,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     final pill = ProgressPill(context)..show(s.t('convertingProgress', {'percent': '0'}));
     DocEntry? saved;
     try {
-      final bytes = await File(_entry.fullPath).readAsBytes();
+      final bytes = _bytes ?? await File(PlatformBridge.readableFile(_entry.fullPath)).readAsBytes();
       final pdf = await imagesToPdf(
         [bytes],
         onProgress: (value) => pill.show(s.t('convertingProgress', {'percent': '${(value * 100).clamp(0, 99).round()}'})),
@@ -122,18 +161,17 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     await showFileMenu(context, _entry);
     if (!mounted) return;
     final current = library.entries.cast<DocEntry?>().firstWhere((e) => e?.id == _entry.id, orElse: () => null);
-    if (current == null || current.inBin || !File(current.fullPath).existsSync()) {
+    if (current == null || current.inBin || !_stillThere(current)) {
       Navigator.of(context).pop();
       return;
     }
-    setState(() => _entry = current);
+    setState(() => _entry = _opened(current));
   }
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
     final nc = NC.of(context);
-    final file = File(_entry.fullPath);
     // activity_image_viewer.xml: @color/surface_variant behind the picture, a 56dp
     // @color/surface bar (elevation 2dp): back, name, bookmark, share, convert, ⋮
     return Scaffold(
@@ -211,13 +249,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                   minScale: 1,
                   maxScale: 6,
                   child: SizedBox.expand(
-                    child: Image.file(
-                      file,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => Center(
-                        child: Text(s.t('unsupportedFile'), style: TextStyle(color: nc.textPrimary, fontSize: 15)),
-                      ),
-                    ),
+                    child: _picture(s, nc),
                   ),
                 ),
               ),
@@ -225,6 +257,35 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
             const BannerSlot(unit: 2),
           ],
         ),
+      ),
+    );
+  }
+
+  DocEntry _opened(DocEntry entry) {
+    final readable = PlatformBridge.readableFile(entry.fullPath);
+    return readable == entry.fullPath ? entry : entry.copyWith(relativePath: readable);
+  }
+
+  /// Photo-library ids stay valid after the library entry is refreshed. A real file must still exist.
+  bool _stillThere(DocEntry entry) {
+    if (entry.fullPath.startsWith('/ph/')) return true;
+    return File(PlatformBridge.readableFile(entry.fullPath)).existsSync();
+  }
+
+  Widget _picture(S s, NC nc) {
+    final bytes = _bytes;
+    if (_loadingImage) {
+      return Center(child: CircularProgressIndicator(color: nc.primary));
+    }
+    if (_failed || bytes == null) {
+      return Center(child: Text(s.t('unsupportedFile'), style: TextStyle(color: nc.textPrimary, fontSize: 15)));
+    }
+    return Image.memory(
+      bytes,
+      fit: BoxFit.contain,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => Center(
+        child: Text(s.t('unsupportedFile'), style: TextStyle(color: nc.textPrimary, fontSize: 15)),
       ),
     );
   }
