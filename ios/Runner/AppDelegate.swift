@@ -4,6 +4,7 @@ import FirebaseInAppMessaging
 import FirebaseMessaging
 import MessageUI
 import PDFKit
+import Photos
 import QuickLook
 import StoreKit
 import UIKit
@@ -224,8 +225,11 @@ import WidgetKit
         result(PlatformBridge.folders())
       case "scanIosFolders":
         // Dart cannot list a security-scoped folder. FileManager can, while the grant is open.
+        // Photos are not files in that folder; they are added from the photo library.
         let names = (call.arguments as? [String: Any])?["extensions"] as? [String] ?? []
-        result(PlatformBridge.scanPickedFolders(extensions: Set(names.map { $0.lowercased() })))
+        PlatformBridge.scanForLibrary(extensions: Set(names.map { $0.lowercased() })) { files in
+          result(files)
+        }
       case "removeIosFolder":
         let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
         PlatformBridge.removeFolder(path)
@@ -752,34 +756,33 @@ enum PlatformBridge {
       return
     }
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
-    picker.allowsMultipleSelection = false
-    // Recents is a list of recent images and screenshots. A starting directory opens the
-    // Browse tab: On My iPhone, Downloads, iCloud Drive. Allowing a folder there is the
-    // iOS file-access grant (Settings lists it under Privacy → Files and Folders).
-    if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-      picker.directoryURL = documents
-    }
-    let delegate = FolderPickerDelegate { url in
+    picker.allowsMultipleSelection = true
+    // No starting directory: that opened the app's own Documents folder, so Allow granted an
+    // empty sandbox folder and the phone's files never appeared. Browse is On My iPhone,
+    // Downloads and iCloud Drive. Settings lists the grant under Privacy → Files and Folders.
+    let delegate = FolderPickerDelegate { urls in
       PlatformBridge.folderPicker = nil
-      guard let url else {
-        done(nil)
-        return
+      var granted: String?
+      for url in urls {
+        let accessing = url.startAccessingSecurityScopedResource()
+        if let data = PlatformBridge.bookmarkData(for: url) {
+          var saved = (UserDefaults.standard.array(forKey: PlatformBridge.foldersKey) as? [Data]) ?? []
+          // the same folder picked again replaces its old bookmark
+          saved.removeAll { PlatformBridge.resolve($0)?.url.standardizedFileURL.path == url.standardizedFileURL.path }
+          saved.append(data)
+          UserDefaults.standard.set(saved, forKey: PlatformBridge.foldersKey)
+        } else if !accessing {
+          continue
+        }
+        // Keep the picker URL itself. A path rebuilt later is not security-scoped, so listing it
+        // from Dart sees nothing even though the user tapped Open.
+        let path = url.standardizedFileURL.path
+        PlatformBridge.openFolders[path] = url
+        if granted == nil { granted = path }
       }
-      let accessing = url.startAccessingSecurityScopedResource()
-      if let data = PlatformBridge.bookmarkData(for: url) {
-        var saved = (UserDefaults.standard.array(forKey: PlatformBridge.foldersKey) as? [Data]) ?? []
-        // the same folder picked again replaces its old bookmark
-        saved.removeAll { PlatformBridge.resolve($0)?.standardizedFileURL.path == url.standardizedFileURL.path }
-        saved.append(data)
-        UserDefaults.standard.set(saved, forKey: PlatformBridge.foldersKey)
-      } else if !accessing {
-        done(nil)
-        return
+      PlatformBridge.allowPhotos {
+        done(granted)
       }
-      // Keep the picker URL itself. A path rebuilt later is not security-scoped, so listing it
-      // from Dart sees nothing even though the user tapped Open.
-      PlatformBridge.openFolders[url.standardizedFileURL.path] = url
-      done(url.standardizedFileURL.path)
     }
     folderPicker = delegate
     picker.delegate = delegate
@@ -792,10 +795,8 @@ enum PlatformBridge {
     var paths: [String] = []
     var changed = false
     for (i, data) in saved.enumerated().reversed() {
-      var stale = false
-      guard let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) else {
-        continue
-      }
+      let resolved = resolve(data)
+      guard let url = resolved?.url else { continue }
       let path = url.standardizedFileURL.path
       if openFolders[path] == nil {
         // false means this URL is already scoped, or the picker URL is held under another path.
@@ -803,7 +804,7 @@ enum PlatformBridge {
         _ = url.startAccessingSecurityScopedResource()
         openFolders[path] = url
       }
-      if stale, let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+      if resolved?.stale == true, let fresh = bookmarkData(for: url) {
         saved[i] = fresh
         changed = true
       }
@@ -815,20 +816,32 @@ enum PlatformBridge {
 
   static func removeFolder(_ path: String) {
     var saved = (UserDefaults.standard.array(forKey: foldersKey) as? [Data]) ?? []
-    saved.removeAll { PlatformBridge.resolve($0)?.standardizedFileURL.path == path }
+    saved.removeAll { PlatformBridge.resolve($0)?.url.standardizedFileURL.path == path }
     UserDefaults.standard.set(saved, forKey: foldersKey)
     if let url = openFolders.removeValue(forKey: path) {
       url.stopAccessingSecurityScopedResource()
     }
   }
 
-  private static func resolve(_ data: Data) -> URL? {
+  private static func resolve(_ data: Data) -> (url: URL, stale: Bool)? {
     var stale = false
-    return try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+    // withSecurityScope is what lets the app list the folder again after the next launch.
+    if let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) {
+      return (url, stale)
+    }
+    stale = false
+    guard let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+      return nil
+    }
+    return (url, stale)
   }
 
-  /// A bookmark the app can resolve after the next launch. Some folders only accept the smaller one.
+  /// A bookmark the app can resolve after the next launch. The security-scoped one is the grant;
+  /// some folders only accept the smaller one.
   private static func bookmarkData(for url: URL) -> Data? {
+    if let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
+      return data
+    }
     if let data = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
       return data
     }
@@ -902,6 +915,7 @@ enum PlatformBridge {
   /// Lists a security-scoped folder. A plain listing throws for some iPhone folders; the
   /// coordinated read is the one the system allows after the user taps Open.
   private static func childURLs(at url: URL, keys: [URLResourceKey]) -> [URL] {
+    _ = url.startAccessingSecurityScopedResource()
     if let listed = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: []),
        !listed.isEmpty {
       return listed
@@ -909,9 +923,147 @@ enum PlatformBridge {
     var listed: [URL] = []
     var error: NSError?
     NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readURL in
+      _ = readURL.startAccessingSecurityScopedResource()
       listed = (try? FileManager.default.contentsOfDirectory(at: readURL, includingPropertiesForKeys: keys, options: [])) ?? []
     }
-    return listed
+    if !listed.isEmpty { return listed }
+    guard let enumerator = FileManager.default.enumerator(
+      at: url,
+      includingPropertiesForKeys: keys,
+      options: [.skipsSubdirectoryDescendants]
+    ) else { return [] }
+    return enumerator.compactMap { $0 as? URL }
+  }
+
+  /// Documents in the granted folders, plus the images in the photo library (those are not files
+  /// inside a Files folder). Asks for photos once a folder has been allowed and the user has not
+  /// answered yet.
+  static func scanForLibrary(extensions: Set<String>, done: @escaping ([[String: Any]]) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let docs = scanPickedFolders(extensions: extensions)
+      let room = max(0, 8000 - docs.count)
+      let finish: ([[String: Any]]) -> Void = { photos in
+        var all = docs
+        var seen = Set(docs.compactMap { $0["path"] as? String })
+        for photo in photos {
+          guard let path = photo["path"] as? String, seen.insert(path).inserted else { continue }
+          all.append(photo)
+          if all.count >= 8000 { break }
+        }
+        DispatchQueue.main.async { done(all) }
+      }
+      let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+      if status == .notDetermined && !openFolders.isEmpty {
+        DispatchQueue.main.async {
+          PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+            DispatchQueue.global(qos: .userInitiated).async {
+              let allowed = newStatus == .authorized || newStatus == .limited
+              finish(allowed ? scanPhotos(extensions: extensions, limit: room) : [])
+            }
+          }
+        }
+        return
+      }
+      let allowed = status == .authorized || status == .limited
+      finish(allowed ? scanPhotos(extensions: extensions, limit: room) : [])
+    }
+  }
+
+  /// The system photo prompt. Called after the user picks a folder, so images are included in the
+  /// scan that follows. Does nothing when the user has already answered.
+  static func allowPhotos(_ done: @escaping () -> Void) {
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .notDetermined else {
+      done()
+      return
+    }
+    PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+      DispatchQueue.main.async { done() }
+    }
+  }
+
+  /// Images on this iPhone (Camera Roll, screenshots, saved photos), as real file paths the lists
+  /// can open. A temporary photo-library URL is linked into the app so it still exists next launch.
+  private static func scanPhotos(extensions: Set<String>, limit: Int) -> [[String: Any]] {
+    if limit <= 0 { return [] }
+    let options = PHFetchOptions()
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    options.fetchLimit = min(limit, 2000)
+    let assets = PHAsset.fetchAssets(with: .image, options: options)
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    let cache = support?.appendingPathComponent("photos", isDirectory: true)
+    if let cache { try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true) }
+    let box = PhotoScan()
+    let group = DispatchGroup()
+    let gate = DispatchSemaphore(value: 6)
+    let deadline = Date().addingTimeInterval(25)
+    assets.enumerateObjects { asset, _, stop in
+      if Date() > deadline {
+        stop.pointee = true
+        return
+      }
+      box.lock.lock()
+      let full = box.files.count >= limit
+      box.lock.unlock()
+      if full {
+        stop.pointee = true
+        return
+      }
+      if gate.wait(timeout: .now() + 8) == .timedOut {
+        stop.pointee = true
+        return
+      }
+      group.enter()
+      let editing = PHContentEditingInputRequestOptions()
+      editing.isNetworkAccessAllowed = false
+      DispatchQueue.main.async {
+        asset.requestContentEditingInput(with: editing) { input, _ in
+          defer {
+            gate.signal()
+            group.leave()
+          }
+          guard let url = input?.fullSizeImageURL else { return }
+          let ext = url.pathExtension.lowercased()
+          if !extensions.contains(ext) { return }
+          let path = stablePhotoPath(url, asset: asset, cache: cache)
+          var size = 0
+          if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+             let number = attrs[.size] as? NSNumber {
+            size = number.intValue
+          }
+          let modified = Int((asset.creationDate ?? Date()).timeIntervalSince1970 * 1000)
+          let row: [String: Any] = ["path": path, "size": max(size, 0), "modified": modified]
+          box.lock.lock()
+          if box.open && box.files.count < limit { box.files.append(row) }
+          box.lock.unlock()
+        }
+      }
+    }
+    _ = group.wait(timeout: .now() + 8)
+    box.lock.lock()
+    box.open = false
+    let files = box.files
+    box.lock.unlock()
+    return files
+  }
+
+  /// Keeps a photo path that the photo library would delete when the editing input is released.
+  private static func stablePhotoPath(_ url: URL, asset: PHAsset, cache: URL?) -> String {
+    let path = url.path
+    if !path.contains("/tmp/") && !path.contains("/Caches/") && !path.contains("/Temporary") {
+      if FileManager.default.fileExists(atPath: path) { return path }
+    }
+    guard let cache else { return path }
+    let ext = url.pathExtension
+    let id = asset.localIdentifier.replacingOccurrences(of: "/", with: "_")
+    let dest = cache.appendingPathComponent(id).appendingPathExtension(ext)
+    if FileManager.default.fileExists(atPath: dest.path) { return dest.path }
+    do {
+      try FileManager.default.linkItem(at: url, to: dest)
+    } catch {
+      try? FileManager.default.copyItem(at: url, to: dest)
+    }
+    return FileManager.default.fileExists(atPath: dest.path) ? dest.path : path
   }
 
   /// ".Name.ext.icloud" → "Name.ext" (a file iCloud has not downloaded yet).
@@ -934,20 +1086,27 @@ enum PlatformBridge {
   }
 }
 
+/// Photos collected by one scan. Late callbacks stop writing once the scan has returned.
+private final class PhotoScan {
+  let lock = NSLock()
+  var files: [[String: Any]] = []
+  var open = true
+}
+
 /// Delegate of the "pick a folder" document picker (kept alive by PlatformBridge while it is open).
 final class FolderPickerDelegate: NSObject, UIDocumentPickerDelegate {
-  private let done: (URL?) -> Void
+  private let done: ([URL]) -> Void
 
-  init(done: @escaping (URL?) -> Void) {
+  init(done: @escaping ([URL]) -> Void) {
     self.done = done
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    done(urls.first)
+    done(urls)
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    done(nil)
+    done([])
   }
 }
 

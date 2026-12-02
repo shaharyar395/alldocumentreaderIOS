@@ -101,7 +101,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access is used to scan pages and add photos to a PDF.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Photo access is used to turn images into PDF pages.</string>
+	<string>Photo access is used to show the images on this iPhone and to turn images into PDF pages.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Photo access is used to save exported images.</string>
 	<key>NSUserTrackingUsageDescription</key>
