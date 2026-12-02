@@ -5,6 +5,7 @@ import FirebaseMessaging
 import MessageUI
 import PDFKit
 import Photos
+import PhotosUI
 import QuickLook
 import StoreKit
 import UIKit
@@ -1682,7 +1683,7 @@ final class IAPStore {
     case .inBillingRetryPeriod: return "inBillingRetryPeriod"
     case .inGracePeriod: return "inGracePeriod"
     case .revoked: return "revoked"
-    @unknown default: return "unknown"
+    default: return "unknown"
     }
   }
 
@@ -1833,7 +1834,7 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
         waitingMessage = messageForDisplay
         waitingDelegate = displayDelegate
       } else {
-        displayDelegate.messageDismissed(messageForDisplay, dismissType: .unspecified)
+        displayDelegate.messageDismissed?(messageForDisplay, dismissType: .unspecified)
       }
       return
     }
@@ -1855,7 +1856,7 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     if let stock {
       stock.displayMessage(message, displayDelegate: gate)
     } else {
-      delegate.messageDismissed(message, dismissType: .unspecified)
+      delegate.messageDismissed?(message, dismissType: .unspecified)
     }
   }
 }
@@ -1871,20 +1872,20 @@ final class FiamActionGate: NSObject, InAppMessagingDisplayDelegate {
   }
 
   func impressionDetected(for inAppMessage: InAppMessagingDisplayMessage) {
-    inner.impressionDetected(for: inAppMessage)
+    inner.impressionDetected?(for: inAppMessage)
   }
 
   func messageClicked(_ inAppMessage: InAppMessagingDisplayMessage, with action: InAppMessagingAction) {
     if action.actionURL == nil {
-      inner.messageDismissed(inAppMessage, dismissType: .userTapClose)
+      inner.messageDismissed?(inAppMessage, dismissType: .typeUserTapClose)
       finished()
       return
     }
-    inner.messageClicked(inAppMessage, with: action)
+    inner.messageClicked?(inAppMessage, with: action)
   }
 
   func messageDismissed(_ inAppMessage: InAppMessagingDisplayMessage, dismissType: InAppMessagingDismissType) {
-    inner.messageDismissed(inAppMessage, dismissType: dismissType)
+    inner.messageDismissed?(inAppMessage, dismissType: dismissType)
     finished()
   }
 
