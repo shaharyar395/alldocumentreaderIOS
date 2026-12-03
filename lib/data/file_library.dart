@@ -651,6 +651,10 @@ class FileLibrary extends ChangeNotifier {
       if (_gone.contains(item.key)) continue;
       final file = item.value;
       final name = p.basename(file.path);
+      // iOS cannot always erase a photo or a file in a granted folder. The list still drops it,
+      // and the next scan must not put that same file back.
+      if (Platform.isIOS && _dismissed.contains(item.key)) continue;
+      if (Platform.isIOS && _dismissed.contains('${name.toLowerCase()}|${file.size}')) continue;
       final modified = DateTime.fromMillisecondsSinceEpoch(file.modified);
       final previous = byRef[item.key];
       if (previous != null && previous.inBin) continue;
@@ -885,6 +889,8 @@ class FileLibrary extends ChangeNotifier {
     final base = (previous ?? _entryFor(ref, name, stat.size, stat.modified))
         .copyWith(name: name, bytes: stat.size, modified: stat.modified, kind: kindForName(name), openedAt: now);
     _known?.add(ref);
+    _dismissed.remove(ref);
+    _dismissed.remove('${name.toLowerCase()}|${stat.size}');
     if (isNew) {
       _fresh[ref] = now.millisecondsSinceEpoch;
     } else {
@@ -998,6 +1004,13 @@ class FileLibrary extends ChangeNotifier {
     unawaited(ReadingProgress.moved(oldRef, newRef));
   }
 
+  /// Keeps a deleted iOS file from being listed again on the next device scan.
+  void _rememberDismissed(DocEntry entry) {
+    _dismissed.add(entry.relativePath);
+    if (entry.originalPath.isNotEmpty) _dismissed.add(entry.originalPath);
+    _dismissed.add('${entry.name.toLowerCase()}|${entry.bytes}');
+  }
+
   /// A deleted file leaves Recent and Bookmarks (like LibraryStore.purge).
   void _forgetRef(String ref) {
     _recent = _recent.where((s) => s.ref != ref).toList();
@@ -1056,15 +1069,18 @@ class FileLibrary extends ChangeNotifier {
       try {
         final file = fileOf(entry);
         if (await file.exists()) await file.delete();
-        gone.add(entry.id);
-        if (!entry.inBin) {
-          _forgetRef(entry.relativePath);
-          paths.add(entry.fullPath);
-        }
-        done++;
       } catch (error) {
         debugPrint('delete: $error');
+        // A granted folder or the photo library can refuse the delete. On iOS the row still goes.
+        if (!Platform.isIOS) continue;
       }
+      gone.add(entry.id);
+      if (!entry.inBin) {
+        _forgetRef(entry.relativePath);
+        paths.add(entry.fullPath);
+      }
+      if (Platform.isIOS) _rememberDismissed(entry);
+      done++;
     }
     entries = entries.where((e) => !gone.contains(e.id)).toList();
     await _persist();
@@ -1082,9 +1098,19 @@ class FileLibrary extends ChangeNotifier {
     }
     final dest = p.join(_binDir, '${stamp}_${entry.name}');
     final original = entry.fullPath;
-    await _move(File(original), dest);
+    try {
+      await _move(File(original), dest);
+    } catch (error) {
+      // The original cannot leave a granted folder or the photo library. Hide it from the lists.
+      if (!Platform.isIOS) rethrow;
+      debugPrint('move to bin: $error');
+      _forgetRef(entry.relativePath);
+      _rememberDismissed(entry);
+      entries = [for (final e in entries) if (e.id != entry.id) e];
+      return;
+    }
     _forgetRef(entry.relativePath);
-    if (Platform.isIOS) _dismissed.add('${entry.name.toLowerCase()}|${entry.bytes}');
+    if (Platform.isIOS) _rememberDismissed(entry);
     // stored like relativePath: relative inside the iOS container (it moves with app updates)
     final binned = entry.copyWith(relativePath: _ref(dest), deletedAt: DateTime.now(), originalPath: _ref(original), isNew: false, bookmarked: false);
     entries = [for (final e in entries) if (e.id == entry.id) binned else e];
@@ -1107,6 +1133,9 @@ class FileLibrary extends ChangeNotifier {
     final name = p.basename(dest);
     _known?.add(ref);
     _gone.remove(ref);
+    _dismissed.remove(ref);
+    _dismissed.remove(entry.originalPath);
+    _dismissed.remove('${entry.name.toLowerCase()}|${entry.bytes}');
     final restored = _decorate(entry.copyWith(
       name: name,
       relativePath: ref,
