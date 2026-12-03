@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../app_scope.dart';
@@ -10,9 +12,11 @@ import '../../services/app_analytics.dart';
 import '../../widgets/banner_slot.dart';
 import '../../widgets/chrome.dart';
 import '../../services/ios_analytics.dart';
+import '../../services/platform_bridge.dart';
 import '../../widgets/file_row.dart';
 import 'file_actions.dart';
 import 'files_ui.dart';
+import 'storage_access.dart';
 
 /// "All files" / one file type / "Recently added" / search, like the Android FileListActivity:
 /// search (with All / PDF / Word / Excel / PPT / TXT / Image tabs when searching every file),
@@ -166,6 +170,22 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
 
   final GlobalKey<RefreshIndicatorState> _refreshKey = GlobalKey<RefreshIndicatorState>();
 
+  /// PDF, Word, Excel, PPT, TXT and Images on iPhone: a way to grant access from the list.
+  bool get _showAdd =>
+      Platform.isIOS &&
+      !_selecting &&
+      const {DocKind.pdf, DocKind.word, DocKind.excel, DocKind.ppt, DocKind.txt, DocKind.image}.contains(widget.kind);
+
+  Future<void> _addAccess() async {
+    if (widget.kind == DocKind.image) {
+      await PlatformBridge.requestPhotoAccess();
+    } else {
+      await requestStorageAccess(context: context);
+    }
+    if (!mounted) return;
+    await AppScope.of(context).library.rescan();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
@@ -296,7 +316,9 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                   },
                 ),
               Expanded(
-                child: loading
+                child: Stack(
+                  children: [
+                    loading
                     ? const NativeProgress()
                     : RefreshIndicator(
                         key: _refreshKey,
@@ -311,7 +333,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                             : ListView.builder(
                                 controller: _scroll,
                                 physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.only(top: 4, bottom: 16),
+                                padding: EdgeInsets.only(top: 4, bottom: _showAdd ? 88 : 16),
                                 itemCount: files.length,
                                 itemBuilder: (context, index) {
                                   final entry = files[index];
@@ -347,6 +369,22 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                                 },
                               ),
                       ),
+                    if (_showAdd)
+                      PositionedDirectional(
+                        end: 16,
+                        bottom: 16,
+                        child: FloatingActionButton(
+                          heroTag: 'add_${widget.kind?.name}',
+                          tooltip: s.t('addFiles'),
+                          backgroundColor: c.primary,
+                          foregroundColor: c.onPrimary,
+                          elevation: 4,
+                          onPressed: _addAccess,
+                          child: const Icon(Icons.add, size: 28),
+                        ),
+                      ),
+                  ],
+                ),
               ),
               if (_selecting)
                 NativeSelectBar(

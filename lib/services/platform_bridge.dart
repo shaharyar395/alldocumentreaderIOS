@@ -483,6 +483,16 @@ class PlatformBridge {
     }
   }
 
+  /// Asks for the photo library. Denied opens Settings. Limited opens the selection editor.
+  static Future<void> requestPhotoAccess() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('requestPhotoAccess');
+    } catch (error) {
+      debugPrint('photo access: $error');
+    }
+  }
+
   static Future<void> presentLimitedPhotoLibrary() async {
     if (!Platform.isIOS) return;
     try {

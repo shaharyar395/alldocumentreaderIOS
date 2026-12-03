@@ -250,6 +250,27 @@ import WidgetKit
         }
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
         result(true)
+      case "requestPhotoAccess":
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .notDetermined:
+          PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+            DispatchQueue.main.async { result(true) }
+          }
+        case .limited:
+          if let top = PlatformBridge.topController() {
+            PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
+          }
+          result(true)
+        case .denied, .restricted:
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+          }
+          result(false)
+        case .authorized:
+          result(true)
+        @unknown default:
+          result(false)
+        }
       case "removeIosFolder":
         let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
         PlatformBridge.removeFolder(path)
