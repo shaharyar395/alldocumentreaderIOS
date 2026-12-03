@@ -797,9 +797,11 @@ enum PlatformBridge {
       PlatformBridge.folderPicker = nil
       var granted: String?
       for url in urls {
-        // A folder outside the sandbox only stays readable when this returns true.
-        guard url.startAccessingSecurityScopedResource() else { continue }
-        if let data = PlatformBridge.bookmarkData(for: url) {
+        // Already-open folders return false here. Keep them when a bookmark can still be saved.
+        let accessing = url.startAccessingSecurityScopedResource()
+        let data = PlatformBridge.bookmarkData(for: url)
+        if !accessing && data == nil { continue }
+        if let data {
           var saved = (UserDefaults.standard.array(forKey: PlatformBridge.foldersKey) as? [Data]) ?? []
           saved.removeAll { PlatformBridge.resolve($0)?.url.standardizedFileURL.path == url.standardizedFileURL.path }
           saved.append(data)
@@ -878,7 +880,7 @@ enum PlatformBridge {
 
   /// Files inside the folders the user allowed, read with the security-scoped URL (not a plain path).
   /// Open grants that folder only — iOS has no all-files switch — and every supported file under it
-  /// (8 levels, same as the Android storage walk) is returned for the lists.
+  /// is returned for the lists.
   static func scanPickedFolders(extensions: Set<String>) -> [[String: Any]] {
     _ = folders()
     restoreOpenedFiles()
@@ -887,12 +889,12 @@ enum PlatformBridge {
     var files: [[String: Any]] = []
     let skip = Set(["library", "signatures", "tpl_images", "tessdata", "Inbox"])
     for root in roots {
-      collect(url: root, extensions: extensions, maxDepth: 8, docs: docs, skip: skip, into: &files)
-      if files.count >= 8000 { break }
+      collect(url: root, extensions: extensions, maxDepth: 20, docs: docs, skip: skip, into: &files)
+      if files.count >= 20000 { break }
     }
     for url in openFiles.values {
       appendFile(url, extensions: extensions, into: &files)
-      if files.count >= 8000 { break }
+      if files.count >= 20000 { break }
     }
     return files
   }
@@ -922,7 +924,10 @@ enum PlatformBridge {
     if changed { UserDefaults.standard.set(saved, forKey: filesKey) }
   }
 
-  /// One coordinated walk of a granted folder. Hidden app folders under Documents are skipped.
+  /// Walks a granted folder. On My iPhone and iCloud report many real folders with no
+  /// isDirectory flag, so those were skipped and every PDF, Word, Excel, PPT and TXT inside
+  /// them never reached the list. Each level is listed on the security-scoped URL, then with
+  /// a coordinated read when that list is empty.
   private static func collect(
     url: URL,
     extensions: Set<String>,
@@ -931,35 +936,37 @@ enum PlatformBridge {
     skip: Set<String>,
     into files: inout [[String: Any]]
   ) {
-    if files.count >= 8000 { return }
-    _ = url.startAccessingSecurityScopedResource()
-    var error: NSError?
-    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readURL in
-      let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
-      guard let enumerator = FileManager.default.enumerator(
-        at: readURL,
-        includingPropertiesForKeys: keys,
-        options: [],
-        errorHandler: { _, _ in true }
-      ) else { return }
-      let rootCount = readURL.standardizedFileURL.pathComponents.count
-      for case let item as URL in enumerator {
-        if files.count >= 8000 { break }
-        let depth = item.standardizedFileURL.pathComponents.count - rootCount
+    let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .contentTypeKey]
+    var visited = Set<String>()
+    func walk(_ dir: URL, depth: Int) {
+      if depth > maxDepth || files.count >= 20000 { return }
+      let key = dir.standardizedFileURL.resolvingSymlinksInPath().path
+      if !visited.insert(key).inserted { return }
+      _ = dir.startAccessingSecurityScopedResource()
+      let parent = dir.standardizedFileURL.path
+      for item in childURLs(at: dir, keys: keys) {
+        if files.count >= 20000 { return }
         let name = item.lastPathComponent
+        if name.isEmpty { continue }
         let values = try? item.resourceValues(forKeys: Set(keys))
-        let isDir = values?.isDirectory ?? false
-        if isDir {
-          let parent = item.deletingLastPathComponent().standardizedFileURL.path
-          if name.hasPrefix(".") || depth > maxDepth || (docs != nil && parent == docs && skip.contains(name)) {
-            enumerator.skipDescendants()
-          }
+        if isDirectory(item, values: values) {
+          if name.hasPrefix(".") { continue }
+          if docs != nil && parent == docs && skip.contains(name) { continue }
+          walk(item, depth: depth + 1)
           continue
         }
-        if depth > maxDepth { continue }
         appendFile(item, extensions: extensions, values: values, into: &files)
       }
     }
+    walk(url, depth: 0)
+  }
+
+  /// File-provider folders often omit isDirectory. A missing flag is not "this is a file".
+  private static func isDirectory(_ url: URL, values: URLResourceValues?) -> Bool {
+    if let flag = values?.isDirectory { return flag }
+    var isDir = ObjCBool(false)
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) { return isDir.boolValue }
+    return false
   }
 
   private static func appendFile(
@@ -968,7 +975,7 @@ enum PlatformBridge {
     values: URLResourceValues? = nil,
     into files: inout [[String: Any]]
   ) {
-    if files.count >= 8000 { return }
+    if files.count >= 20000 { return }
     var shown = item.lastPathComponent
     var path = item.path
     if shown.hasPrefix(".") {
@@ -1016,14 +1023,14 @@ enum PlatformBridge {
   static func scanForLibrary(extensions: Set<String>, done: @escaping ([[String: Any]]) -> Void) {
     DispatchQueue.global(qos: .userInitiated).async {
       let docs = scanPickedFolders(extensions: extensions)
-      let room = max(0, 8000 - docs.count)
+      let room = max(0, 20000 - docs.count)
       let finish: ([[String: Any]]) -> Void = { photos in
         var all = docs
         var seen = Set(docs.compactMap { $0["path"] as? String })
         for photo in photos {
           guard let path = photo["path"] as? String, seen.insert(path).inserted else { continue }
           all.append(photo)
-          if all.count >= 8000 { break }
+          if all.count >= 20000 { break }
         }
         DispatchQueue.main.async { done(all) }
       }

@@ -577,15 +577,14 @@ class FileLibrary extends ChangeNotifier {
       // security-scoped, so it is listed by the system file manager (a Dart listing sees nothing).
       final folders = await PlatformBridge.iosFolders();
       final picked = await PlatformBridge.scanIosFolders(supportedExtensions);
-      if (picked.isNotEmpty) {
-        for (final file in picked) {
-          if (kindForName(file.path) == DocKind.other) continue;
-          found[_ref(file.path)] = file;
-        }
-      } else {
-        for (final folder in folders) {
-          await _walk(Directory(folder), found, maxDepth: 8);
-        }
+      for (final file in picked) {
+        if (kindForName(file.path) == DocKind.other) continue;
+        found[_ref(file.path)] = file;
+      }
+      // The native list is the one that can see a security-scoped folder. A Dart listing is
+      // added as well so a folder the native walk missed still contributes its documents.
+      for (final folder in folders) {
+        await _walk(Directory(folder), found, maxDepth: 20);
       }
       fullScan = true;
       withAccess = folders.isNotEmpty;
