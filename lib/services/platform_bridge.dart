@@ -308,6 +308,19 @@ class PlatformBridge {
 
   /// iOS "Allow access": the Files folder picker. Returns the picked folder's path (the app keeps
   /// access to it from now on), or null when the user cancels.
+  /// iOS + button: pick files of one type. Returns their paths (empty when cancelled).
+  static Future<List<String>> pickIosFiles(List<String> extensions) async {
+    if (!Platform.isIOS) return const [];
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('pickIosFiles', {'extensions': extensions});
+      if (raw == null) return const [];
+      return [for (final item in raw) item.toString()].where((path) => path.isNotEmpty).toList();
+    } catch (error) {
+      debugPrint('ios file picker: $error');
+      return const [];
+    }
+  }
+
   static Future<String?> pickIosFolder() async {
     if (!Platform.isIOS) return null;
     try {

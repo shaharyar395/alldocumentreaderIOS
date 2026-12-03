@@ -16,7 +16,6 @@ import '../../services/platform_bridge.dart';
 import '../../widgets/file_row.dart';
 import 'file_actions.dart';
 import 'files_ui.dart';
-import 'storage_access.dart';
 
 /// "All files" / one file type / "Recently added" / search, like the Android FileListActivity:
 /// search (with All / PDF / Word / Excel / PPT / TXT / Image tabs when searching every file),
@@ -177,13 +176,20 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
       const {DocKind.pdf, DocKind.word, DocKind.excel, DocKind.ppt, DocKind.txt, DocKind.image}.contains(widget.kind);
 
   Future<void> _addAccess() async {
-    if (widget.kind == DocKind.image) {
-      await PlatformBridge.requestPhotoAccess();
-    } else {
-      await requestStorageAccess(context: context);
+    final kind = widget.kind;
+    if (kind == null) return;
+    final extensions = docExtensions[kind]?.toList() ?? const <String>[];
+    final paths = await PlatformBridge.pickIosFiles(extensions);
+    if (!mounted || paths.isEmpty) return;
+    final library = AppScope.of(context).library;
+    DocEntry? first;
+    for (final path in paths) {
+      final entry = library.byPath(path) ?? await library.addFile(path, saved: false);
+      first ??= entry;
     }
-    if (!mounted) return;
-    await AppScope.of(context).library.rescan();
+    if (!mounted || first == null) return;
+    setState(() {});
+    await openEntry(context, first, source: _screen);
   }
 
   @override

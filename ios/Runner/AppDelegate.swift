@@ -222,6 +222,10 @@ import WidgetKit
       case "pickIosFolder":
         // iOS "Allow access": the user picks a folder in Files (On My iPhone, Downloads, iCloud…)
         PlatformBridge.pickFolder { path in result(path) }
+      case "pickIosFiles":
+        // The + button on a type page: the user picks files of that type, not a folder.
+        let names = (call.arguments as? [String: Any])?["extensions"] as? [String] ?? []
+        PlatformBridge.pickFiles(extensions: names) { paths in result(paths) }
       case "iosFolders":
         result(PlatformBridge.folders())
       case "scanIosFolders":
@@ -839,6 +843,65 @@ enum PlatformBridge {
     folderPicker = delegate
     picker.delegate = delegate
     top.present(picker, animated: true)
+  }
+
+  /// Files of one type (PDF, Word, Excel, PPT, TXT, images). Each picked file is kept and its
+  /// path is returned so the list can show it and the first one can open.
+  static func pickFiles(extensions: [String], done: @escaping ([String]) -> Void) {
+    guard let top = topController() else {
+      done([])
+      return
+    }
+    let types = extensions.compactMap { UTType(filenameExtension: $0.lowercased()) }
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: types.isEmpty ? [.item] : types, asCopy: false)
+    picker.allowsMultipleSelection = true
+    let delegate = FolderPickerDelegate { urls in
+      PlatformBridge.folderPicker = nil
+      var paths: [String] = []
+      for url in urls {
+        if let path = PlatformBridge.keepPickedFile(url) { paths.append(path) }
+      }
+      done(paths)
+    }
+    folderPicker = delegate
+    picker.delegate = delegate
+    top.present(picker, animated: true)
+  }
+
+  /// Keeps a file the user just opened from Files. A readable security-scoped file stays in place.
+  /// Anything else is copied into the app so it can still be opened and listed.
+  static func keepPickedFile(_ url: URL) -> String? {
+    let accessing = url.startAccessingSecurityScopedResource()
+    let path = url.standardizedFileURL.path
+    if let data = bookmarkData(for: url) {
+      var saved = (UserDefaults.standard.array(forKey: filesKey) as? [Data]) ?? []
+      saved.removeAll { resolve($0)?.url.standardizedFileURL.path == path }
+      saved.append(data)
+      UserDefaults.standard.set(saved, forKey: filesKey)
+      openFiles[path] = url
+      if FileManager.default.isReadableFile(atPath: path) { return path }
+    }
+    if accessing { url.stopAccessingSecurityScopedResource() }
+    let fm = FileManager.default
+    let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    let dir = docs.appendingPathComponent("library/import", isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    var name = url.lastPathComponent.isEmpty ? "document" : url.lastPathComponent
+    if (name as NSString).pathExtension.isEmpty,
+       let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType,
+       let ext = type.preferredFilenameExtension {
+      name += ".\(ext)"
+    }
+    let dest = uniqueURL(in: dir, name: name)
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    do {
+      try fm.copyItem(at: url, to: dest)
+      return dest.path
+    } catch {
+      NSLog("Picked file copy failed: \(error.localizedDescription)")
+      return nil
+    }
   }
 
   /// The picked folders that still exist, with access opened (paths for Flutter).
