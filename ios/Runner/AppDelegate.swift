@@ -11,6 +11,7 @@ import PhotosUI
 import QuickLook
 import StoreKit
 import UIKit
+import UserNotifications
 import UniformTypeIdentifiers
 import WidgetKit
 
@@ -64,6 +65,7 @@ import WidgetKit
       binaryMessenger: messenger
     )
     PlatformBridge.channel = channel
+    PushPresent.installAfterPlugins()
     channel.setMethodCallHandler { call, result in
       if PlatformBridge.handleIap(call, result) { return }
       switch call.method {
@@ -1998,7 +2000,9 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     blocked = value
     claim()
     if !value {
-      liftMessageWindows()
+      // The card is often created a moment after the splash, and Flutter covers a
+      // window that stays at the normal level. Keep raising it for a few seconds.
+      scheduleLift()
     }
   }
 
@@ -2047,22 +2051,107 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     }
     liveGate = gate
     stock.displayMessage(message, displayDelegate: gate)
-    // The renderer adds its window at the same level as Flutter, so it stays behind the app.
-    DispatchQueue.main.async { [weak self] in self?.liftMessageWindows() }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.liftMessageWindows() }
+    NSLog("FIAM: presenting")
+    scheduleLift()
+  }
+
+  private var liftTicks = 0
+
+  /// Raise the message for a few seconds. Image cards add their window after the first paint.
+  private func scheduleLift() {
+    liftTicks = 16
+    liftMessageWindows()
+    tickLift()
+  }
+
+  private func tickLift() {
+    guard liftTicks > 0 else { return }
+    liftTicks -= 1
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+      guard let self else { return }
+      self.liftMessageWindows()
+      self.tickLift()
+    }
   }
 
   /// Firebase draws the card in its own window. Raise that window above the Flutter view.
   private func liftMessageWindows() {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let foreground = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     for scene in scenes {
-      for window in scene.windows {
-        let windowName = String(describing: type(of: window))
-        let rootName = window.rootViewController.map { String(describing: type(of: $0)) } ?? ""
-        guard windowName.contains("FIRIAM") || rootName.contains("FIRIAM") else { continue }
-        window.windowLevel = .alert
+      for window in scene.windows where isMessageWindow(window) {
+        if window.windowScene == nil {
+          window.windowScene = foreground
+        }
+        window.windowLevel = .alert + 1
         window.isHidden = false
       }
+    }
+  }
+
+  private func isMessageWindow(_ window: UIWindow) -> Bool {
+    let windowName = String(describing: type(of: window))
+    let rootName = window.rootViewController.map { String(describing: type(of: $0)) } ?? ""
+    return [windowName, rootName].contains { name in
+      name.contains("FIRIAM") || name.contains("InAppMessaging") || name.contains("IAMRendering")
+    }
+  }
+}
+
+/// The messaging plugin misses launch when the Flutter engine starts afterwards, so a
+/// foreground push has no delegate and iOS shows nothing. Install that setup once, then
+/// show a banner. iOS 14+ ignores the alert-only option the plugin sets.
+final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
+  static let shared = PushPresent()
+  private var next: UNUserNotificationCenterDelegate?
+  private var installed = false
+
+  static func installAfterPlugins() {
+    DispatchQueue.main.async {
+      let center = UNUserNotificationCenter.current()
+      if center.delegate == nil {
+        NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
+      }
+      shared.install()
+    }
+  }
+
+  private func install() {
+    let center = UNUserNotificationCenter.current()
+    if installed || center.delegate === self { return }
+    next = center.delegate
+    center.delegate = self
+    installed = true
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    let show: (UNNotificationPresentationOptions) -> Void = { options in
+      var shown = options
+      shown.insert(.banner)
+      shown.insert(.list)
+      shown.insert(.sound)
+      completionHandler(shown)
+    }
+    if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
+      next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: show)
+    } else {
+      show([.banner, .list, .sound])
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
+      next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+    } else {
+      completionHandler()
     }
   }
 }
