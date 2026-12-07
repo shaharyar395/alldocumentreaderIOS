@@ -152,8 +152,25 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
     }
   }
 
+  bool get _pptPicker => widget.kinds.length == 1 && widget.kinds.contains(DocKind.ppt);
+
   /// iOS without a picked folder: "Grant access" opens the Files folder picker, then the list fills.
+  /// PPT to PDF: the same button picks the PowerPoint file itself, then that file stays in the list.
   Future<void> _grantAccess() async {
+    if (_pptPicker && Platform.isIOS) {
+      final paths = await PlatformBridge.pickIosFiles(widget.extensions);
+      if (!mounted) return;
+      final library = AppScope.of(context).library;
+      for (final path in paths) {
+        if (library.byPath(path) != null) continue;
+        await library.addFile(path, saved: false);
+      }
+      if (paths.isNotEmpty) await library.rescan();
+      if (!mounted) return;
+      setState(() {});
+      await _checkAccess();
+      return;
+    }
     await requestStorageAccess(context: context);
     await _checkAccess();
   }
@@ -262,7 +279,7 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
                           child: Column(
                             children: [
                               NativeEmptyState(text: _access && _folders ? s.t('noFilesFound') : s.t('permissionNeededHint')),
-                              if (!_folders && Platform.isIOS) ...[
+                              if (Platform.isIOS && (_pptPicker && items.isEmpty || !_folders)) ...[
                                 const SizedBox(height: 16),
                                 OutlinedButton(onPressed: _grantAccess, child: Text(s.t('grantAccess'))),
                               ],

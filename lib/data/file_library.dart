@@ -649,6 +649,11 @@ class FileLibrary extends ChangeNotifier {
           continue;
         }
         if (entity is Directory) {
+          if (Platform.isIOS && kindForName(name) == DocKind.ppt) {
+            final stat = await entity.stat();
+            out[_ref(entity.path)] = (path: entity.path, size: stat.size < 0 ? 0 : stat.size, modified: stat.modified.millisecondsSinceEpoch);
+            continue;
+          }
           if (skip.contains(p.normalize(entity.path))) continue;
           await _walk(entity, out, maxDepth: maxDepth, depth: depth + 1, skip: skip);
         } else if (entity is File) {
@@ -678,6 +683,7 @@ class FileLibrary extends ChangeNotifier {
     if (!Platform.isIOS || e.inBin || found.isEmpty) return true;
     if (!p.isAbsolute(e.relativePath) || e.relativePath.startsWith('/ph/')) return true;
     if (File(e.fullPath).existsSync()) return true;
+    if (e.kind == DocKind.ppt && Directory(e.fullPath).existsSync()) return true;
     return File(icloudPlaceholderPath(e.fullPath)).existsSync();
   }
 
@@ -940,16 +946,19 @@ class FileLibrary extends ChangeNotifier {
   }
 
   Future<DocEntry?> _register(String absolutePath, {bool isNew = false}) async {
-    final file = File(absolutePath);
+    final name = p.basename(absolutePath);
+    final kind = kindForName(name);
     FileStat stat;
     try {
-      stat = await file.stat();
+      stat = await FileStat.stat(absolutePath);
     } catch (_) {
       return null;
     }
-    if (stat.type != FileSystemEntityType.file) return null;
+    // A PowerPoint file on iPhone is a package, so Dart sees a folder. It still belongs in the list.
+    final slidePackage = Platform.isIOS && kind == DocKind.ppt && stat.type == FileSystemEntityType.directory;
+    if (stat.type == FileSystemEntityType.notFound) return null;
+    if (stat.type != FileSystemEntityType.file && !slidePackage) return null;
     final ref = _ref(absolutePath);
-    final name = p.basename(absolutePath);
     final now = DateTime.now();
     final identity = _fileIdentity(absolutePath);
     final previous = entries.where((e) => !e.inBin && (e.relativePath == ref || (Platform.isIOS && _fileIdentity(e.relativePath) == identity))).firstOrNull;

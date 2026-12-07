@@ -889,7 +889,7 @@ enum PlatformBridge {
       saved.append(data)
       UserDefaults.standard.set(saved, forKey: filesKey)
       openFiles[path] = url
-      if FileManager.default.isReadableFile(atPath: path) { return path }
+      if FileManager.default.isReadableFile(atPath: path) || FileManager.default.fileExists(atPath: path) { return path }
     }
     if accessing { url.stopAccessingSecurityScopedResource() }
     let fm = FileManager.default
@@ -1056,7 +1056,11 @@ enum PlatformBridge {
   }
 
   /// File-provider folders often omit isDirectory. A missing flag is not "this is a file".
+  /// PowerPoint files are packages, so iPhone reports them as folders and the list skipped them.
+  private static let slideExtensions: Set<String> = ["ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "odp"]
+
   private static func isDirectory(_ url: URL, values: URLResourceValues?) -> Bool {
+    if slideExtensions.contains(url.pathExtension.lowercased()) { return false }
     if let flag = values?.isDirectory { return flag }
     var isDir = ObjCBool(false)
     if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) { return isDir.boolValue }
