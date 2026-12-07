@@ -20,7 +20,7 @@ Future<Uint8List> viewOfficeToPdf(
   required bool slides,
   void Function(double progress)? onProgress,
 }) async {
-  final bytes = await File(path).readAsBytes();
+  final bytes = slides ? await officeFileBytes(path) : await File(path).readAsBytes();
   onProgress?.call(0.04);
   final pages = await _pagesOf(path, bytes, slides: slides, onProgress: onProgress);
   if (pages.isEmpty) throw const FormatException('empty');

@@ -336,8 +336,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadOffice(File file) async {
-    final bytes = await file.readAsBytes();
     final slides = _entry.kind == DocKind.ppt;
+    final bytes = slides ? await officeFileBytes(file.path) : await file.readAsBytes();
     if (!slides && bytes.length > 5 && bytes[0] == 0x7B && bytes[1] == 0x5C && bytes[2] == 0x72 && bytes[3] == 0x74 && bytes[4] == 0x66) {
       // .rtf: shown as text
       final text = rtfToText(latin1.decode(bytes, allowInvalid: true));

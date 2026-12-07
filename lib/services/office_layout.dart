@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -255,9 +256,34 @@ OfficeLayout? readOfficeLayout(Uint8List bytes, {required bool slides}) {
   } catch (_) {
     // not a zip: old binary .doc / .ppt below
   }
+  if (slides) {
+    final deck = _binaryPpt(bytes);
+    if (deck != null) return deck;
+  }
   final lines = legacyOfficeLines(bytes);
   if (lines.isEmpty) return null;
   return slides ? _linesAsSlides(lines) : _linesAsWord(lines);
+}
+
+/// Bytes of a document. iOS reports some PowerPoint files as packages (folders);
+/// those are zipped back into the .pptx the layout reader expects.
+Future<Uint8List> officeFileBytes(String path) async {
+  final type = await FileSystemEntity.type(path, followLinks: false);
+  if (type != FileSystemEntityType.directory) return File(path).readAsBytes();
+  final root = Directory(path);
+  final archive = Archive();
+  await for (final entity in root.list(recursive: true, followLinks: false)) {
+    if (entity is! File) continue;
+    var rel = entity.path.substring(root.path.length);
+    if (rel.startsWith('/') || rel.startsWith('\\')) rel = rel.substring(1);
+    rel = rel.replaceAll('\\', '/');
+    if (rel.isEmpty) continue;
+    final data = await entity.readAsBytes();
+    archive.addFile(ArchiveFile(rel, data.length, data));
+  }
+  final encoded = ZipEncoder().encode(archive);
+  if (encoded == null || encoded.isEmpty) return Uint8List(0);
+  return Uint8List.fromList(encoded);
 }
 
 /// Readable text from a binary Office file (.doc / .ppt). Empty when it is not one.
@@ -330,6 +356,286 @@ OfficeLayout _linesAsSlides(List<String> lines) {
   return OfficeLayout.slides(slides.isEmpty ? [OfficeSlide(boxes: const [])] : slides);
 }
 
+/// Binary PowerPoint (.ppt): one page per real slide, with that slide's own text.
+/// The old scan chopped every file into 8-line pages and dropped letters the
+/// character filter did not recognise, so the language and the page count both broke.
+OfficeLayout? _binaryPpt(Uint8List bytes) {
+  final stream = _oleStream(bytes, 'PowerPoint Document');
+  if (stream == null || stream.length < 8) return null;
+  final slides = <List<String>>[];
+  final outlines = <List<String>>[];
+  _pptWalk(stream, 0, stream.length, false, null, slides, outlines);
+  if (slides.isEmpty && outlines.isEmpty) return null;
+  final count = slides.isEmpty ? outlines.length : slides.length;
+  final built = <OfficeSlide>[];
+  for (var i = 0; i < count; i++) {
+    final lines = i < slides.length && slides[i].isNotEmpty ? slides[i] : (i < outlines.length ? outlines[i] : const <String>[]);
+    built.add(_binarySlide(lines));
+  }
+  if (built.isEmpty) return null;
+  return OfficeLayout.slides(built, slideWidth: 720, slideHeight: 540);
+}
+
+OfficeSlide _binarySlide(List<String> lines) {
+  if (lines.isEmpty) return const OfficeSlide(boxes: []);
+  return OfficeSlide(
+    boxes: [
+      OfficeBox(
+        left: 0.07,
+        top: 0.08,
+        width: 0.86,
+        height: 0.84,
+        paragraphs: [
+          for (var i = 0; i < lines.length; i++)
+            OfficeParagraph(
+              [OfficeRun(lines[i], size: i == 0 && lines[i].length < 80 ? 28 : 18, bold: i == 0 && lines[i].length < 80)],
+              spaceAfter: 8,
+            ),
+        ],
+      ),
+    ],
+  );
+}
+
+void _pptWalk(
+  Uint8List data,
+  int pos,
+  int end,
+  bool inSlide,
+  List<String>? bucket,
+  List<List<String>> slides,
+  List<List<String>> outlines,
+) {
+  var guard = 0;
+  while (pos + 8 <= end && pos + 8 <= data.length && guard++ < 200000) {
+    final ver = _u16(data, pos) & 0xF;
+    final type = _u16(data, pos + 2);
+    final len = _u32(data, pos + 4);
+    final body = pos + 8;
+    if (len < 0 || body > end || len > end - body) return;
+    final container = ver == 0xF;
+    if (type == 0x03EE && container) {
+      final texts = <String>[];
+      _pptWalk(data, body, body + len, true, texts, slides, outlines);
+      slides.add(texts);
+    } else if (type == 0x0FF0 && container) {
+      _pptOutline(data, body, body + len, outlines);
+    } else if (container && type != 0x03EF && type != 0x03F8) {
+      _pptWalk(data, body, body + len, inSlide, bucket, slides, outlines);
+    } else if (!container && inSlide && bucket != null && (type == 0x0FA0 || type == 0x0FA8)) {
+      _pptText(bucket, data, body, len, type == 0x0FA0);
+    }
+    pos = body + len;
+  }
+}
+
+void _pptOutline(Uint8List data, int pos, int end, List<List<String>> outlines) {
+  List<String>? current;
+  var guard = 0;
+  while (pos + 8 <= end && pos + 8 <= data.length && guard++ < 200000) {
+    final ver = _u16(data, pos) & 0xF;
+    final type = _u16(data, pos + 2);
+    final len = _u32(data, pos + 4);
+    final body = pos + 8;
+    if (len < 0 || body > end || len > end - body) return;
+    if (type == 0x03F3) {
+      current = <String>[];
+      outlines.add(current);
+    } else if (current != null && (type == 0x0FA0 || type == 0x0FA8)) {
+      _pptText(current, data, body, len, type == 0x0FA0);
+    } else if (ver == 0xF && current != null) {
+      _pptCollect(data, body, body + len, current);
+    }
+    pos = body + len;
+  }
+}
+
+void _pptCollect(Uint8List data, int pos, int end, List<String> bucket) {
+  var guard = 0;
+  while (pos + 8 <= end && pos + 8 <= data.length && guard++ < 200000) {
+    final ver = _u16(data, pos) & 0xF;
+    final type = _u16(data, pos + 2);
+    final len = _u32(data, pos + 4);
+    final body = pos + 8;
+    if (len < 0 || body > end || len > end - body) return;
+    if (type == 0x0FA0 || type == 0x0FA8) {
+      _pptText(bucket, data, body, len, type == 0x0FA0);
+    } else if (ver == 0xF) {
+      _pptCollect(data, body, body + len, bucket);
+    }
+    pos = body + len;
+  }
+}
+
+void _pptText(List<String> bucket, Uint8List data, int start, int len, bool utf16) {
+  if (start < 0 || len <= 0 || start + len > data.length) return;
+  final raw = utf16 ? _utf16(data, start, start + len, true) : latin1.decode(data.sublist(start, start + len), allowInvalid: true);
+  final normalized = raw.replaceAll('\u0000', '').replaceAll('\v', '\n').replaceAll('\r', '\n').replaceAll('\f', '\n');
+  for (final part in normalized.split('\n')) {
+    final line = part.trim();
+    if (line.isEmpty) continue;
+    if (bucket.isNotEmpty && bucket.last == line) continue;
+    bucket.add(line);
+  }
+}
+
+int _u16(Uint8List bytes, int offset) => bytes[offset] | (bytes[offset + 1] << 8);
+
+int _u32(Uint8List bytes, int offset) => bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24);
+
+/// One stream out of an OLE compound file, or null when [name] is not there.
+Uint8List? _oleStream(Uint8List bytes, String name) {
+  if (bytes.length < 512 || bytes[0] != 0xD0 || bytes[1] != 0xCF || bytes[2] != 0x11 || bytes[3] != 0xE0) return null;
+  final sectorShift = _u16(bytes, 0x1E);
+  if (sectorShift < 7 || sectorShift > 12) return null;
+  final sectorSize = 1 << sectorShift;
+  final miniShift = _u16(bytes, 0x20);
+  if (miniShift < 4 || miniShift > 10) return null;
+  final miniSize = 1 << miniShift;
+  final dirStart = _u32(bytes, 0x30);
+  final miniCutoff = _u32(bytes, 0x38);
+  final miniFatStart = _u32(bytes, 0x3C);
+  final difatStart = _u32(bytes, 0x44);
+  final difatCount = _u32(bytes, 0x48);
+  if (sectorSize < 512 || bytes.length < sectorSize) return null;
+
+  int sectorOffset(int sector) => (sector + 1) * sectorSize;
+
+  final fat = <int>[];
+  void takeFat(int sector) {
+    if (sector < 0 || sector >= 0xFFFFFFF0) return;
+    final off = sectorOffset(sector);
+    if (off < 0 || off + sectorSize > bytes.length) return;
+    for (var i = 0; i < sectorSize; i += 4) {
+      fat.add(_u32(bytes, off + i));
+    }
+  }
+
+  for (var i = 0; i < 109; i++) {
+    final sector = _u32(bytes, 0x4C + i * 4);
+    if (sector >= 0xFFFFFFF0) break;
+    takeFat(sector);
+  }
+  var difat = difatStart;
+  for (var n = 0; n < difatCount && difat < 0xFFFFFFF0; n++) {
+    final off = sectorOffset(difat);
+    if (off < 0 || off + sectorSize > bytes.length) break;
+    final entries = sectorSize ~/ 4 - 1;
+    for (var i = 0; i < entries; i++) {
+      final sector = _u32(bytes, off + i * 4);
+      if (sector < 0xFFFFFFF0) takeFat(sector);
+    }
+    difat = _u32(bytes, off + entries * 4);
+  }
+  if (fat.isEmpty) return null;
+
+  List<int> chain(int start, List<int> table) {
+    final out = <int>[];
+    final seen = <int>{};
+    var sector = start;
+    while (sector >= 0 && sector < 0xFFFFFFF0 && seen.add(sector) && out.length < 100000) {
+      out.add(sector);
+      if (sector >= table.length) break;
+      sector = table[sector];
+    }
+    return out;
+  }
+
+  Uint8List readChain(int start, int size, int secSize, int Function(int sector) offsetOf, List<int> table, Uint8List source) {
+    if (size <= 0) return Uint8List(0);
+    final data = Uint8List(size);
+    var filled = 0;
+    for (final sector in chain(start, table)) {
+      if (filled >= size) break;
+      final off = offsetOf(sector);
+      if (off < 0 || off >= source.length) break;
+      final n = size - filled;
+      final take = n < secSize ? n : secSize;
+      final available = take < source.length - off ? take : source.length - off;
+      if (available <= 0) break;
+      data.setRange(filled, filled + available, source, off);
+      filled += available;
+    }
+    return data;
+  }
+
+  final dirParts = BytesBuilder(copy: false);
+  for (final sector in chain(dirStart, fat)) {
+    final off = sectorOffset(sector);
+    if (off < 0 || off + sectorSize > bytes.length) break;
+    dirParts.add(bytes.sublist(off, off + sectorSize));
+  }
+  final dir = dirParts.toBytes();
+  if (dir.length < 128) return null;
+
+  final miniFat = <int>[];
+  if (miniFatStart < 0xFFFFFFF0) {
+    for (final sector in chain(miniFatStart, fat)) {
+      final off = sectorOffset(sector);
+      if (off < 0 || off + sectorSize > bytes.length) break;
+      for (var i = 0; i < sectorSize; i += 4) {
+        miniFat.add(_u32(bytes, off + i));
+      }
+    }
+  }
+
+  final rootStart = _u32(dir, 0x74);
+  final rootSize = _u32(dir, 0x78);
+  final want = name.toLowerCase();
+  final seen = <int>{};
+
+  int? find(int index) {
+    if (index < 0 || index >= 0xFFFFFFF0 || index * 128 + 128 > dir.length || !seen.add(index)) return null;
+    final at = index * 128;
+    final left = _u32(dir, at + 0x44);
+    final right = _u32(dir, at + 0x48);
+    final child = _u32(dir, at + 0x4C);
+    final fromLeft = find(left);
+    if (fromLeft != null) return fromLeft;
+    final type = dir[at + 0x42];
+    final entryName = _dirName(dir, at);
+    if (type == 2 && entryName.toLowerCase() == want) return index;
+    final fromRight = find(right);
+    if (fromRight != null) return fromRight;
+    if (type == 1 || type == 5) return find(child);
+    return null;
+  }
+
+  final rootChild = _u32(dir, 0x4C);
+  final index = find(rootChild);
+  if (index == null) return null;
+  final at = index * 128;
+  final start = _u32(dir, at + 0x74);
+  final size = _u32(dir, at + 0x78);
+  if (size <= 0) return null;
+  if (size < miniCutoff && miniFat.isNotEmpty) {
+    final mini = readChain(rootStart, rootSize, sectorSize, sectorOffset, fat, bytes);
+    return readChain(start, size, miniSize, (sector) => sector * miniSize, miniFat, mini);
+  }
+  return readChain(start, size, sectorSize, sectorOffset, fat, bytes);
+}
+
+String _dirName(Uint8List dir, int at) {
+  final nameLen = _u16(dir, at + 0x40);
+  if (nameLen < 4) return '';
+  final chars = (nameLen - 2) ~/ 2;
+  final units = <int>[];
+  for (var i = 0; i < chars && i < 31; i++) {
+    units.add(_u16(dir, at + i * 2));
+  }
+  return String.fromCharCodes(units);
+}
+
+String _utf16(Uint8List bytes, int start, int end, bool little) {
+  final units = <int>[];
+  for (var i = start; i + 1 < end && i + 1 < bytes.length; i += 2) {
+    final unit = little ? (bytes[i] | (bytes[i + 1] << 8)) : (bytes[i + 1] | (bytes[i] << 8));
+    if (unit == 0) continue;
+    units.add(unit);
+  }
+  return String.fromCharCodes(units);
+}
+
 /// OpenDocument text (.odt) or presentation (.odp).
 OfficeLayout? _openDocument(Archive archive, {required bool slides}) {
   final xml = _xml(archive, 'content.xml');
@@ -372,7 +678,24 @@ OfficeLayout? _openDocument(Archive archive, {required bool slides}) {
   return _linesAsWord(lines);
 }
 
-String utf8Of(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
+String utf8Of(List<int> bytes) => _xmlText(bytes);
+
+/// OOXML is UTF-8, but some files are UTF-16. Reading those as UTF-8
+/// scrambles the text and the slide markup, so the language and the pages both break.
+String _xmlText(List<int> bytes) {
+  if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+    return _utf16(Uint8List.fromList(bytes), 2, bytes.length, true);
+  }
+  if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+    return _utf16(Uint8List.fromList(bytes), 2, bytes.length, false);
+  }
+  var start = 0;
+  if (bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) start = 3;
+  if (bytes.length >= start + 4 && bytes[start] == 0x3C && bytes[start + 1] == 0x00) {
+    return _utf16(Uint8List.fromList(bytes), start, bytes.length, true);
+  }
+  return utf8.decode(start == 0 ? bytes : bytes.sublist(start), allowMalformed: true);
+}
 
 // ---------------------------------------------------------------------------------------------
 // shared helpers
@@ -1391,11 +1714,31 @@ void _spTree(
   List<OfficeBox> boxes,
 ) {
   OfficeBox box(_Frame f, {List<OfficeParagraph> paragraphs = const [], int? fill, Uint8List? image, List<List<String>> table = const [], int vAlign = 0}) {
+    var left = f.x / slideWidth;
+    var top = f.y / slideHeight;
+    var width = f.cx / slideWidth;
+    var height = f.cy / slideHeight;
+    if (left < 0) {
+      width += left;
+      left = 0;
+    }
+    if (top < 0) {
+      height += top;
+      top = 0;
+    }
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (left > 0.98) left = 0.98;
+    if (top > 0.98) top = 0.98;
+    if (width < 0.02) width = 0.02;
+    if (height < 0.02) height = 0.02;
+    if (left + width > 1) width = 1 - left;
+    if (top + height > 1) height = 1 - top;
     return OfficeBox(
-      left: (f.x / slideWidth).clamp(0.0, 1.0),
-      top: (f.y / slideHeight).clamp(0.0, 1.0),
-      width: (f.cx / slideWidth).clamp(0.02, 1.0),
-      height: (f.cy / slideHeight).clamp(0.02, 1.0),
+      left: left,
+      top: top,
+      width: width,
+      height: height,
       paragraphs: paragraphs,
       fill: fill,
       image: image,
@@ -1446,9 +1789,7 @@ void _spTree(
         for (final row in child.descendants.whereType<XmlElement>().where((e) => e.name.local == 'tr')) {
           final cells = <String>[];
           for (final cell in row.childElements.where((e) => e.name.local == 'tc')) {
-            final paragraphs = cell.descendants.whereType<XmlElement>().where((e) => e.name.local == 'p').map(
-                  (p) => p.descendants.whereType<XmlElement>().where((e) => e.name.local == 't').map((e) => e.innerText).join(),
-                );
+            final paragraphs = cell.descendants.whereType<XmlElement>().where((e) => e.name.local == 'p').map(_paragraphText);
             cells.add(paragraphs.where((t) => t.trim().isNotEmpty).join('\n').trim());
           }
           if (cells.isNotEmpty) rows.add(cells);
@@ -1507,6 +1848,71 @@ int? _schemeColor(XmlElement? node) {
   };
 }
 
+String _paragraphText(XmlElement paragraph) {
+  final buffer = StringBuffer();
+  for (final node in paragraph.childElements) {
+    final local = node.name.local;
+    if (local == 'br') {
+      buffer.write('\n');
+    } else if (local == 'r' || local == 'fld') {
+      buffer.write(_runText(node));
+    }
+  }
+  return buffer.toString();
+}
+
+/// Direct text of a run. Nested fallback copies of the same word are not joined in,
+/// which used to print the language twice and break the letters apart.
+String _runText(XmlElement run) {
+  final direct = run.childElements.where((e) => e.name.local == 't').map((e) => e.innerText).join();
+  if (direct.isNotEmpty) return direct;
+  final nested = run.descendants.whereType<XmlElement>().where((e) => e.name.local == 't');
+  return nested.isEmpty ? '' : nested.first.innerText;
+}
+
+bool _langRtl(String? lang) {
+  if (lang == null || lang.length < 2) return false;
+  const codes = {'ar', 'fa', 'ur', 'he', 'ps', 'sd', 'ug', 'yi', 'dv'};
+  return codes.contains(lang.substring(0, 2).toLowerCase());
+}
+
+bool _hasRtl(String text) {
+  for (final c in text.runes) {
+    if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC)) return true;
+  }
+  return false;
+}
+
+bool _sameRunStyle(OfficeRun a, OfficeRun b) =>
+    a.bold == b.bold && a.italic == b.italic && a.underline == b.underline && a.size == b.size && a.color == b.color;
+
+/// PowerPoint often stores one word, or one letter, per run. Separate spans break
+/// Arabic, Urdu and other scripts, so same-style runs are joined and a complex-script
+/// paragraph stays one string.
+List<OfficeRun> _coalesceRuns(List<OfficeRun> runs) {
+  if (runs.length < 2) return runs;
+  final text = runs.map((run) => run.text).join();
+  final fragmented = runs.length >= 4 && text.length / runs.length < 3;
+  if (_hasRtl(text) || fragmented) {
+    var best = runs.first;
+    for (final run in runs) {
+      if (run.text.trim().length > best.text.trim().length) best = run;
+    }
+    return [
+      OfficeRun(text, bold: best.bold, italic: best.italic, underline: best.underline, size: best.size, color: best.color),
+    ];
+  }
+  final out = <OfficeRun>[runs.first];
+  for (final run in runs.skip(1)) {
+    if (_sameRunStyle(out.last, run)) {
+      out[out.length - 1] = out.last.withText(out.last.text + run.text);
+    } else {
+      out.add(run);
+    }
+  }
+  return out;
+}
+
 List<OfficeParagraph> _txParagraphs(XmlElement shape, double defaultSize, bool dark, double scale) {
   final body = shape.descendants.whereType<XmlElement>().where((e) => e.name.local == 'txBody').firstOrNull;
   if (body == null) return const [];
@@ -1518,7 +1924,10 @@ List<OfficeParagraph> _txParagraphs(XmlElement shape, double defaultSize, bool d
       'r' => RunAlign.end,
       _ => RunAlign.start,
     };
+    final defRaw = int.tryParse(_child(pPr, 'defRPr')?.getAttribute('sz') ?? '');
+    final fallbackSize = defRaw == null ? defaultSize : (defRaw / 100 * scale).clamp(6, 96).toDouble();
     final bullet = _child(pPr, 'buChar')?.getAttribute('char');
+    var rtl = pPr?.getAttribute('rtl') == '1' || _langRtl(pPr?.getAttribute('lang')) || _langRtl(_child(pPr, 'defRPr')?.getAttribute('lang'));
     final runs = <OfficeRun>[];
     for (final run in paragraph.childElements) {
       final local = run.name.local;
@@ -1528,9 +1937,10 @@ List<OfficeParagraph> _txParagraphs(XmlElement shape, double defaultSize, bool d
       }
       if (local != 'r' && local != 'fld') continue;
       final props = _child(run, 'rPr');
+      if (_langRtl(props?.getAttribute('lang'))) rtl = true;
       final sizeRaw = int.tryParse(props?.getAttribute('sz') ?? '');
-      final size = sizeRaw == null ? defaultSize : sizeRaw / 100 * scale;
-      final text = run.descendants.whereType<XmlElement>().where((e) => e.name.local == 't').map((e) => e.innerText).join();
+      final size = sizeRaw == null ? fallbackSize : sizeRaw / 100 * scale;
+      final text = _runText(run);
       if (text.isEmpty) continue;
       final fill = _child(props, 'solidFill');
       final color = _srgb(fill) ?? _schemeColor(fill) ?? (dark ? 0xFFFFFF : null);
@@ -1543,17 +1953,15 @@ List<OfficeParagraph> _txParagraphs(XmlElement shape, double defaultSize, bool d
         color: color,
       ));
     }
-    if (runs.isEmpty) {
-      paragraphs.add(OfficeParagraph([OfficeRun('', size: defaultSize)], align: align));
-      continue;
-    }
+    if (runs.isEmpty) continue;
     if (bullet != null && bullet.isNotEmpty) {
       final char = bullet.codeUnitAt(0) >= 0xF000 ? '•' : bullet;
       runs[0] = runs[0].withText('$char ${runs[0].text}');
     }
-    paragraphs.add(OfficeParagraph(runs, align: align, spaceAfter: 2));
+    final joined = _coalesceRuns(runs);
+    if (_hasRtl(joined.map((run) => run.text).join())) rtl = true;
+    paragraphs.add(OfficeParagraph(joined, align: align, spaceAfter: 2, rtl: rtl));
   }
-  // trailing empty paragraphs only add height
   while (paragraphs.isNotEmpty && paragraphs.last.plain.isEmpty) {
     paragraphs.removeLast();
   }

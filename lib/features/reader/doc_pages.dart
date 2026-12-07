@@ -540,21 +540,54 @@ List<DocPage> slidePages(OfficeLayout layout) {
         continue;
       }
       final inner = Rect.fromLTRB(rect.left + 7.2, rect.top + 3.6, math.max(rect.left + 17.2, rect.right - 7.2), rect.bottom - 3.6);
-      final measured = <(OfficeParagraph, double, bool, TextAlign)>[];
-      var total = 0.0;
-      for (final p in box.paragraphs) {
-        final rtl = p.rtl || looksRtl(p.plain);
-        final align = textAlignOf(p.align);
-        double ph;
-        if (p.plain.isEmpty) {
-          ph = _emptyHeight(p);
-        } else {
-          final painter = layoutText(p.runs, align, rtl, p.lineSpacing, inner.width);
-          ph = painter.height;
-          painter.dispose();
+      List<OfficeRun> fitted(List<OfficeRun> runs, double factor) {
+        if (factor > 0.98) return runs;
+        return [
+          for (final run in runs)
+            OfficeRun(
+              run.text,
+              bold: run.bold,
+              italic: run.italic,
+              underline: run.underline,
+              strike: run.strike,
+              size: (run.size * factor).clamp(7, 96),
+              color: run.color,
+              highlight: run.highlight,
+            ),
+        ];
+      }
+
+      (List<(OfficeParagraph, double, bool, TextAlign, List<OfficeRun>)>, double) measure(double factor) {
+        final measured = <(OfficeParagraph, double, bool, TextAlign, List<OfficeRun>)>[];
+        var total = 0.0;
+        for (final p in box.paragraphs) {
+          final runs = fitted(p.runs, factor);
+          final rtl = p.rtl || looksRtl(p.plain);
+          final align = textAlignOf(p.align);
+          final double ph;
+          if (p.plain.isEmpty) {
+            ph = _emptyHeight(p) * factor;
+          } else {
+            final painter = layoutText(runs, align, rtl, p.lineSpacing, inner.width);
+            ph = painter.height;
+            painter.dispose();
+          }
+          measured.add((p, ph, rtl, align, runs));
+          total += ph + p.spaceAfter * factor;
         }
-        measured.add((p, ph, rtl, align));
-        total += ph + p.spaceAfter;
+        return (measured, total);
+      }
+
+      // Keep the slide's text inside its own box, so a long box does not spill
+      // onto the next slide and the converted page stays one slide.
+      var factor = 1.0;
+      var (measured, total) = measure(factor);
+      for (var n = 0; n < 6 && total > inner.height + 0.5 && factor > 0.36; n++) {
+        final next = factor * (inner.height / total);
+        factor = next.clamp(0.36, factor * 0.92);
+        final again = measure(factor);
+        measured = again.$1;
+        total = again.$2;
       }
       var y = switch (box.vAlign) {
         1 => inner.top + (inner.height - total) / 2,
@@ -562,11 +595,12 @@ List<DocPage> slidePages(OfficeLayout layout) {
         _ => inner.top,
       };
       if (y < inner.top) y = inner.top;
-      for (final (p, ph, rtl, align) in measured) {
-        if (p.plain.isNotEmpty) {
-          page.items.add(TextItem(Rect.fromLTWH(inner.left, y, inner.width, ph), p.runs, align: align, rtl: rtl, lineSpacing: p.lineSpacing));
+      for (final (p, ph, rtl, align, runs) in measured) {
+        if (p.plain.isNotEmpty && y < inner.bottom) {
+          final height = math.min(ph, inner.bottom - y);
+          page.items.add(TextItem(Rect.fromLTWH(inner.left, y, inner.width, height), runs, align: align, rtl: rtl, lineSpacing: p.lineSpacing));
         }
-        y += ph + p.spaceAfter;
+        y += ph + p.spaceAfter * factor;
       }
     }
     pages.add(page);
@@ -655,7 +689,13 @@ class DocPageView extends StatelessWidget {
     );
     final shading = item.shading;
     if (shading != null) text = ColoredBox(color: Color(0xFF000000 | shading), child: text);
-    return Positioned(left: rect.left, top: rect.top, width: rect.width, child: text);
+    return Positioned(
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      child: ClipRect(child: text),
+    );
   }
 
   Widget _image(ImageItem item) {
