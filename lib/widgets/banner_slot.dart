@@ -6,24 +6,21 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import '../app_scope.dart';
 import '../l10n/s.dart';
 import '../native/native_colors.dart';
-import '../services/ad_manager.dart';
 import '../services/ad_remote_config.dart';
 import '../services/ad_service.dart';
 import '../services/ios_analytics.dart';
 import '../services/ios_growth.dart';
 
 class BannerSlot extends StatefulWidget {
-  const BannerSlot({super.key, this.reserveSpace = false, this.unit = 1, this.testAd = false});
+  const BannerSlot({super.key, this.reserveSpace = false, this.unit = 1});
 
   /// Keeps the banner's place with "Loading ad…" until the ad arrives (Language screen); the
   /// space goes away only if no ad comes. Never shown for Premium.
   final bool reserveSpace;
 
   /// 1 is the home banner. 2 is the banner on reader, lists, and tool screens.
+  /// Both request this app's one production banner unit.
   final int unit;
-
-  /// iOS language screen and the bar above the tabs: Google's test banner.
-  final bool testAd;
 
   @override
   State<BannerSlot> createState() => _BannerSlotState();
@@ -33,6 +30,9 @@ class _BannerSlotState extends State<BannerSlot> {
   BannerAd? _ad;
   bool _ready = false;
   bool _failed = false;
+
+  /// A failed banner stays down until this widget is created again.
+  bool _gaveUp = false;
   int? _width;
   int _ticket = 0;
 
@@ -42,14 +42,22 @@ class _BannerSlotState extends State<BannerSlot> {
     AdRemoteConfig.changes.addListener(_onRemoteConfig);
   }
 
-  /// Remote Config `enable_ads` / `banner_ads` / `enable_test_ads` changed (AdBar.refreshPolicy).
+  /// Remote Config `enable_ads` / `banner_ads` changed. Off hides the banner now.
+  /// Turning banners back on loads again. A no-fill does not reload by itself.
   void _onRemoteConfig() {
     if (!mounted) return;
+    final ads = AppScope.of(context).ads;
+    final allowed = ads.canShow && AdRemoteConfig.bannerAds && !ads.settings.premium;
+    if (!allowed) {
+      setState(() {
+        _drop();
+        _failed = false;
+        _gaveUp = false;
+      });
+      return;
+    }
+    if (_gaveUp || _ad != null) return;
     final width = _width ?? MediaQuery.sizeOf(context).width.truncate();
-    setState(() {
-      _drop();
-      _failed = false;
-    });
     _load(width);
   }
 
@@ -57,15 +65,17 @@ class _BannerSlotState extends State<BannerSlot> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final premium = AppScope.of(context).settings.premium;
-    if (premium || Platform.environment.containsKey('FLUTTER_TEST')) {
+    final bannersOff = premium || !AdRemoteConfig.adsEnabled || !AdRemoteConfig.bannerAds;
+    if (bannersOff || Platform.environment.containsKey('FLUTTER_TEST')) {
       _drop();
+      _failed = true;
+      _gaveUp = false;
       return;
     }
     final width = MediaQuery.sizeOf(context).width.truncate();
-    if (_ad == null || _width != width) {
-      _width = width;
-      _load(width);
-    }
+    if (_gaveUp || _ad != null) return;
+    _width = width;
+    _load(width);
   }
 
   Future<void> _load(int width) async {
@@ -89,23 +99,32 @@ class _BannerSlotState extends State<BannerSlot> {
     final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(width);
     if (!mounted || ticket != _ticket) return;
     if (size == null) {
-      setState(() => _failed = true);
+      setState(() {
+        _failed = true;
+        _gaveUp = true;
+      });
       return;
     }
     final ad = BannerAd(
-      adUnitId: widget.testAd && Platform.isIOS ? AdManager.bannerTestId : AdUnits.bannerFor(widget.unit),
+      adUnitId: AdUnits.bannerFor(widget.unit),
       size: size,
       request: const AdRequest(),
       listener: BannerAdListener(
         onAdImpression: (_) {
           IosGrowth.adImpression(format: 'banner');
-          IosAnalytics.adShown('banner');
+          IosAnalytics.adShown('banner', placement: 'banner');
         },
         onPaidEvent: (ad, micros, precision, currency) {
           IosGrowth.adRevenue(micros / 1000000.0, currency);
         },
         onAdLoaded: (ad) {
           if (!mounted || ticket != _ticket) return;
+          final ads = AppScope.of(context).ads;
+          if (!ads.canShow || !AdRemoteConfig.bannerAds) {
+            _drop();
+            setState(() => _failed = true);
+            return;
+          }
           setState(() {
             _ready = true;
             _failed = false;
@@ -115,12 +134,13 @@ class _BannerSlotState extends State<BannerSlot> {
           debugPrint('banner: ${error.message}');
           final current = identical(_ad, failed);
           if (current) _ad = null;
-          final switched = mounted && AppScope.of(context).ads.noteLoadError(error);
+          AppScope.of(context).ads.noteLoadError(error);
           if (current) failed.dispose();
-          if (!mounted || !current || ticket != _ticket || switched) return;
+          if (!mounted || !current || ticket != _ticket) return;
           setState(() {
             _ready = false;
             _failed = true;
+            _gaveUp = true;
           });
         },
       ),

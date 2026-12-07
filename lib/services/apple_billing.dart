@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../core/settings/app_settings.dart';
 import 'apple_entitlement.dart';
+import 'ios_analytics.dart';
 import 'platform_bridge.dart';
 
 /// iOS App Store subscription ids. The Android Google Play ids (yourdocs_premium_*) are never
@@ -92,6 +93,9 @@ class AppleBilling {
 
   /// iOS only. Initializes Firebase for the rest of the app. Purchase does not read the result.
   static String? lastError;
+
+  /// StoreKit transaction id from the last successful purchase. Never a purchase token.
+  static String? lastTransactionId;
 
   static String _planOf(String productId) {
     final id = productId.toLowerCase();
@@ -229,6 +233,7 @@ class AppleBilling {
         return PurchaseOutcome.failed;
       }
       lastError = null;
+      lastTransactionId = fact.transactionId;
       return PurchaseOutcome.success;
     });
   }
@@ -310,7 +315,12 @@ class AppleBilling {
       return;
     }
     if (settings.testPremiumActive) return;
+    final wasPremium = settings.premium;
+    final plan = settings.subscriptionPlan;
     await settings.setStorePremium(entitled: false, expiryMs: 0);
+    if (wasPremium) {
+      IosAnalytics.subscriptionEvent(status: 'expired', plan: plan, screen: IosAnalytics.currentScreen, error: 'none');
+    }
   }
 
   /// Launch / foreground check. No Apple ID prompt. A failed read keeps a cache whose end date

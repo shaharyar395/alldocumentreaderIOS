@@ -35,8 +35,12 @@ class SheetGridState extends State<SheetGrid> {
 
   final _vertical = ScrollController();
   final _horizontal = ScrollController();
+  final Map<int, Offset> _fingers = {};
   double _scale = 1;
   double _baseScale = 1;
+  double _pinchDist = 1;
+  double? _holdV;
+  double? _holdH;
 
   @override
   void dispose() {
@@ -141,14 +145,14 @@ class SheetGridState extends State<SheetGrid> {
     final fontSize = 12 * _scale;
     final widths = [for (var c = 0; c < columns; c++) sheet.widthOf(c) * _scale];
     final total = headerWidth + widths.fold<double>(0, (sum, w) => sum + w);
-    return GestureDetector(
+    return Listener(
+      onPointerDown: _fingerDown,
+      onPointerMove: _fingerMove,
+      onPointerUp: _fingerUp,
+      onPointerCancel: _fingerUp,
+      child: GestureDetector(
       onTap: widget.onTap,
       onDoubleTap: () => setState(() => _scale = _scale > 1.2 ? 1 : 1.8),
-      onScaleStart: (_) => _baseScale = _scale,
-      onScaleUpdate: (details) {
-        if (details.pointerCount < 2) return;
-        setState(() => _scale = (_baseScale * details.scale).clamp(0.5, 3.0));
-      },
       child: ColoredBox(
         color: Colors.white,
         child: SingleChildScrollView(
@@ -192,6 +196,37 @@ class SheetGridState extends State<SheetGrid> {
           ),
         ),
       ),
+      ),
     );
+  }
+
+  void _fingerDown(PointerDownEvent event) {
+    _fingers[event.pointer] = event.localPosition;
+    if (_fingers.length < 2) return;
+    _baseScale = _scale;
+    final pair = _fingers.values.toList();
+    _pinchDist = (pair[0] - pair[1]).distance.clamp(1.0, double.infinity);
+    _holdV = _vertical.hasClients ? _vertical.offset : null;
+    _holdH = _horizontal.hasClients ? _horizontal.offset : null;
+  }
+
+  void _fingerMove(PointerMoveEvent event) {
+    if (!_fingers.containsKey(event.pointer)) return;
+    _fingers[event.pointer] = event.localPosition;
+    if (_fingers.length < 2) return;
+    if (_holdV != null && _vertical.hasClients) _vertical.jumpTo(_holdV!);
+    if (_holdH != null && _horizontal.hasClients) _horizontal.jumpTo(_holdH!);
+    final pair = _fingers.values.toList();
+    final dist = (pair[0] - pair[1]).distance;
+    final next = (_baseScale * dist / _pinchDist).clamp(0.5, 3.0);
+    if ((next - _scale).abs() < 0.001) return;
+    setState(() => _scale = next);
+  }
+
+  void _fingerUp(PointerEvent event) {
+    _fingers.remove(event.pointer);
+    if (_fingers.length >= 2) return;
+    _holdV = null;
+    _holdH = null;
   }
 }

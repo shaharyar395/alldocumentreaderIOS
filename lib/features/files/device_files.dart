@@ -12,15 +12,14 @@ import '../../services/platform_bridge.dart';
 /// like the Android app's StorageVolumes / StorageBrowserActivity / AllDocumentsFragment.
 /// iOS has no shared storage: there the app's Documents folder is the only "volume".
 
-/// Extensions the in-app viewers open (Android ViewerActivity.canOpen + SheetParser +
-/// ImageViewerActivity). Every other Word / Excel / PowerPoint type is handed to another app.
+/// Extensions the in-app viewers open: PDF, Word, Excel, PowerPoint, text and images.
 const Set<String> inAppExtensions = {
   'pdf',
   'txt', 'log', 'md', 'json', 'xml',
   'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic', 'heif',
   'xlsx', 'xlsm', 'xltx', 'xltm', 'ods', 'csv', 'tsv',
-  'docx', 'docm', 'dotx',
-  'pptx', 'ppsx', 'potx',
+  'doc', 'docx', 'docm', 'dot', 'dotx', 'rtf', 'odt',
+  'ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp',
 };
 
 String extensionOf(String name) {

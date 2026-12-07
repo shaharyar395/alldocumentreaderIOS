@@ -40,7 +40,7 @@ class _StartTrialPageState extends State<StartTrialPage> {
   }
 
   Future<void> _buy() async {
-    IosAnalytics.log('start_trial_continue_tapped', {'screen': 'start_trial', 'plan': 'yearly'});
+    IosAnalytics.select('pro_yearly', screen: 'start_trial', feature: 'premium', selectionValue: 'yearly');
     final s = S.of(context);
     setState(() => _busy = true);
     final ok = await buyPremium(context, yearly: true, screen: 'start_trial');
@@ -56,10 +56,16 @@ class _StartTrialPageState extends State<StartTrialPage> {
 
   Future<void> _restore() async {
     final s = S.of(context);
-    IosAnalytics.log('restore_tap', {'screen': 'start_trial'});
+    IosAnalytics.select('restore', screen: 'start_trial', feature: 'premium');
     setState(() => _busy = true);
-    final outcome = await AppScope.of(context).billing.restoreOutcome();
-    IosAnalytics.restoreResult('start_trial', restored: outcome == RestoreOutcome.restored, reason: outcome.name);
+    final scope = AppScope.of(context);
+    final outcome = await scope.billing.restoreOutcome();
+    IosAnalytics.restoreResult(
+      'start_trial',
+      restored: outcome == RestoreOutcome.restored,
+      reason: outcome.name,
+      plan: scope.settings.subscriptionPlan,
+    );
     if (!mounted) return;
     setState(() => _busy = false);
     if (outcome == RestoreOutcome.restored) {

@@ -16,7 +16,6 @@ import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
 import '../../native/native_shapes.dart';
 import '../../services/ios_analytics.dart';
-import '../../services/app_analytics.dart';
 import '../../services/ocr_service.dart';
 import '../../services/office_layout.dart';
 import '../../services/office_pdf.dart';
@@ -192,7 +191,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_entry.kind == DocKind.image) return;
     WidgetsBinding.instance.addObserver(this);
     _paged.addListener(_onPageChanged);
-    logEvent('viewer_open', {'type': _entry.kind.name, 'file_type': _entry.kind.name, 'source': widget.source});
+    IosAnalytics.select('file_open', contentType: 'card', selectionValue: _entry.kind.name, feature: 'documents');
     _load(scope.library.fileOf(_entry));
   }
 
@@ -897,7 +896,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // ------------------------------------------------------------------ actions
 
   Future<void> _convert() async {
-    logEvent('viewer_convert_tapped');
+    IosAnalytics.featureStart('convert', source: 'viewer');
     if (_isPdf) {
       await convertPdfToWord(context, entry: _entry, honorCooldown: false);
       return;
@@ -987,9 +986,28 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
+  /// Word, TXT and PowerPoint become a PDF first (the same conversion as the toolbar), then the
+  /// PDF editor opens on that file. A PDF that was already converted is edited directly.
+  bool get _canEditHere =>
+      _isPdf || _entry.kind == DocKind.word || _entry.kind == DocKind.ppt || _entry.kind == DocKind.txt;
+
+  Future<void> _editConverted() async {
+    if (_converted == null) await _convert();
+    final entry = _converted;
+    if (!mounted || entry == null) return;
+    final page = _paged.page;
+    _closeBanner();
+    await openMarkup(context, entry: entry, tool: MarkTool.none, page: page);
+  }
+
   /// The red pen: like the native viewer, the PDF editor opens straight at the page on screen
   /// (no tool chosen yet); after a save the reader shows the new pages at the same place.
+  /// Shown for PDFs and for Word / TXT / PowerPoint in both continuous and Horizontal view.
   Future<void> _pdfTools() async {
+    if (!_isPdf) {
+      await _editConverted();
+      return;
+    }
     final page = _paged.page;
     final saved = await openMarkup(context, entry: _entry, tool: MarkTool.none, page: page);
     if (!saved || !mounted) return;
@@ -1565,7 +1583,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final s = S.of(context);
     final nc = NC.of(context);
     final paged = _ready && _sheets.isEmpty;
-    final showFab = _isPdf && _ready && _chrome && !_searching;
+    final showFab = _canEditHere && _ready && _chrome && !_searching;
     final showTop = _chrome || _searching;
     final pill = _pill;
     final snippet = _snippet(s, nc);

@@ -2068,7 +2068,7 @@ class _MarkupPageState extends State<MarkupPage> {
       return Expanded(
         child: Center(
           child: NativeIconButton(icon, padding: 11, tint: on ? nc.primary : nc.textPrimary, tooltip: tip, onPressed: () {
-            IosAnalytics.log('pdf_edit_${value.name}_tapped', {'screen': 'pdf_edit', 'item': value.name});
+            IosAnalytics.select('pdf_edit_${value.name}', screen: 'pdf_edit', feature: 'pdf_edit');
             setState(() => _annTool = value);
             _bump();
           }),

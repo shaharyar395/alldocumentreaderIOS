@@ -32,7 +32,8 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
   @override
   void initState() {
     super.initState();
-    IosAnalytics.activate('onboarding');
+    IosAnalytics.activate('onboarding', {'entry_method': 'cold_start'});
+    IosAnalytics.tutorialBegin();
   }
 
   @override
@@ -44,7 +45,12 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
   }
 
   Future<void> _next() async {
-    IosAnalytics.log(_index < _pageCount - 1 ? 'onboarding_next_tapped' : 'onboarding_start_tapped', {'screen': 'onboarding', 'page': '${_index + 1}'});
+    IosAnalytics.onboardingStep(
+      step: _index + 2,
+      name: 'intro_${_index + 1}',
+      action: _index < _pageCount - 1 ? 'next_clicked' : 'completed',
+    );
+    if (_index >= _pageCount - 1) IosAnalytics.tutorialComplete();
     if (_index < _pageCount - 1) {
       await _controller.nextPage(duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
       return;
@@ -75,7 +81,7 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
                 controller: _controller,
                 itemCount: _pageCount,
                 onPageChanged: (value) {
-                  IosAnalytics.log('onboarding_page_selected', {'item': 'page_${value + 1}', 'screen': 'onboarding'});
+                  IosAnalytics.onboardingStep(step: value + 2, name: 'intro_${value + 1}', action: 'next_clicked');
                   setState(() => _index = value);
                   _enter.forward(from: 0);
                 },

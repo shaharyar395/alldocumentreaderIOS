@@ -236,7 +236,7 @@ class _BlankPagesPageState extends State<BlankPagesPage> {
       ),
     );
     if (picked == null || !mounted) return;
-    if (widget.createMode) IosAnalytics.log('create_pdf_size_picked');
+    if (widget.createMode) IosAnalytics.featureStep('create_pdf', step: 1, name: 'quality_chosen');
     setState(() {
       _size = picked.$2;
       if (_size == null && _prevW != null) _landscape = (_prevW ?? 0) > (_prevH ?? 0);
@@ -251,7 +251,7 @@ class _BlankPagesPageState extends State<BlankPagesPage> {
       return;
     }
     setState(() => _busy = true);
-    IosAnalytics.log('convert_button_tapped', {'screen': 'create_pdf'});
+    IosAnalytics.featureStep('create_pdf', step: 2, name: 'processing_started');
     final s = S.of(context);
     final scope = AppScope.of(context);
     final pill = ProgressPill(context)..show(s.t('saving'));
@@ -291,7 +291,7 @@ class _BlankPagesPageState extends State<BlankPagesPage> {
   }
 
   void _pickStyle(BlankStyle style) {
-    if (widget.createMode) IosAnalytics.log('create_pdf_pick_tapped');
+    if (widget.createMode) IosAnalytics.featureStep('create_pdf', step: 1, name: 'file_selected');
     setState(() => _style = style);
     final page = BlankStyle.values.indexOf(style);
     if (_pager.hasClients && (_pager.page ?? 0).round() != page) {

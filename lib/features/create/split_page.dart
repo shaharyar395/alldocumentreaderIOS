@@ -146,7 +146,7 @@ class _SplitPageState extends State<SplitPage> {
   Future<void> _split() async {
     final parts = _result;
     if (_busy || parts.isEmpty) return;
-    IosAnalytics.log('split_pdf_split_tapped', {'screen': 'split_pdf', 'count': '${parts.length}'});
+    IosAnalytics.featureStep('split_pdf', step: 2, name: 'processing_started');
     if (_count < 2) {
       showToast(context, S.of(context).t('splitOnePage'));
       return;
@@ -167,7 +167,7 @@ class _SplitPageState extends State<SplitPage> {
       pill.dismiss();
       if (!mounted) return;
       if (saved.isEmpty) throw StateError('save');
-      IosAnalytics.log('split_pdf_saved', {'screen': 'split_pdf', 'count': '${saved.length}'});
+      IosAnalytics.featureComplete('split_pdf', status: 'success', itemCount: saved.length);
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(

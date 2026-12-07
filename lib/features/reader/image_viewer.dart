@@ -18,6 +18,7 @@ import '../create/success_page.dart';
 import '../create/tool_widgets.dart' hide NativeIconButton;
 import '../files/file_actions.dart';
 import '../settings/native_bars.dart';
+import 'file_zoom.dart';
 
 /// Pictures (JPG, PNG …): pinch / double-tap zoom, tap to hide the bars, Convert to PDF,
 /// bookmark, share and the ⋮ menu — like the Android ImageViewerActivity.
@@ -240,17 +241,17 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                 ),
               ),
             Expanded(
-              child: GestureDetector(
+              child: FileZoom(
+                controller: _zoom,
+                maxScale: 6,
+                freePan: true,
                 onTap: _toggleChrome,
-                onDoubleTapDown: (details) => _tapAt = details.localPosition,
-                onDoubleTap: _toggleZoom,
-                child: InteractiveViewer(
-                  transformationController: _zoom,
-                  minScale: 1,
-                  maxScale: 6,
-                  child: SizedBox.expand(
-                    child: _picture(s, nc),
-                  ),
+                onDoubleTap: (position) {
+                  _tapAt = position;
+                  _toggleZoom();
+                },
+                child: SizedBox.expand(
+                  child: _picture(s, nc),
                 ),
               ),
             ),

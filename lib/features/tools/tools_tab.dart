@@ -4,7 +4,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
-import '../../services/app_analytics.dart';
+import '../../services/ios_analytics.dart';
 import '../../widgets/chrome.dart';
 import '../editor/editor_flow.dart';
 import '../files/directories_page.dart';
@@ -91,8 +91,7 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
     ];
 
     Future<void> run(_Tool tool) async {
-      logEvent('tool_tap', {'tool': tool.key, 'screen': 'tools'});
-      logEvent(_eventOf(tool.key));
+      IosAnalytics.featureStart(tool.key, source: 'tools');
       if (tool.needsAccess && !await ensureAccess(context)) return;
       if (!context.mounted) return;
       await tool.onTap();
@@ -290,7 +289,7 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
                       iconPadding: 13,
                       tooltip: s.t('getPremium'),
                       onTap: () {
-                        logEvent('tools_premium_tapped');
+                        IosAnalytics.select('premium', screen: 'tools', feature: 'premium');
                         Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const PremiumPage()));
                       },
                     ),
@@ -300,7 +299,7 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
                       iconPadding: 13,
                       tooltip: s.t('searchHint'),
                       onTap: () {
-                        logEvent('tools_search_tapped');
+                        IosAnalytics.select('search', screen: 'tools');
                         openSearchPage(context);
                       },
                     ),
@@ -344,8 +343,7 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
                         child: InkWell(
                           splashColor: nc.rowPressed,
                           onTap: () {
-                            logEvent('feedback_open', {'screen': 'tools'});
-                            logEvent('tools_feedback_tapped');
+                            IosAnalytics.select('feedback', screen: 'tools', feature: 'settings');
                             Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const FeedbackPage()));
                           },
                           child: ConstrainedBox(
@@ -392,15 +390,6 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
     );
   }
 }
-
-/// The Android tool name → its "tools_…_tapped" event (ToolsFragment.openTool).
-String _eventOf(String tool) => switch (tool) {
-      'word_to_pdf' => 'tools_word_pdf_tapped',
-      'tool_templates' => 'tools_templates_tapped',
-      'tool_merge_pdf' => 'tools_merge_pdf_tapped',
-      'tool_split_pdf' => 'tools_split_pdf_tapped',
-      _ => 'tools_${tool}_tapped',
-    };
 
 /// ds_tools_ic_chevron (20 dp), pointing forward in both directions.
 class _Chevron extends StatelessWidget {

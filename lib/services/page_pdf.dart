@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -57,26 +59,37 @@ Future<List<DocPage>> _pagesOf(
 }
 
 /// One PDF page per laid-out page, the picture of that page filling it.
+/// Pages are JPEG (not full-size PNG) and the file is written off the UI isolate:
+/// a long Word document used to sit at 99% and then run out of memory inside [pw.Document.save].
 Future<Uint8List> docPagesToPdf(List<DocPage> pages, {void Function(double progress)? onProgress}) async {
-  final doc = pw.Document(compress: true);
+  final shots = <(Uint8List, double, double)>[];
   for (var i = 0; i < pages.length; i++) {
     final page = pages[i];
-    final png = await _rasterize(page);
-    final image = pw.MemoryImage(png);
-    doc.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat(page.width, page.height),
-        margin: pw.EdgeInsets.zero,
-        build: (_) => pw.Image(image, width: page.width, height: page.height, fit: pw.BoxFit.fill),
-      ),
-    );
+    shots.add((await _rasterize(page), page.width, page.height));
     onProgress?.call((i + 1) / pages.length);
     await Future<void>.delayed(Duration.zero);
+  }
+  return Isolate.run(() => _pdfFromShots(shots));
+}
+
+Future<Uint8List> _pdfFromShots(List<(Uint8List, double, double)> shots) {
+  final doc = pw.Document(compress: true);
+  for (final (bytes, width, height) in shots) {
+    final image = pw.MemoryImage(bytes);
+    doc.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat(width, height),
+        margin: pw.EdgeInsets.zero,
+        build: (_) => pw.Image(image, width: width, height: height, fit: pw.BoxFit.fill),
+      ),
+    );
   }
   return doc.save();
 }
 
 Future<Uint8List> _rasterize(DocPage page) async {
+  // 2× so body text stays sharp (1.25× looked fuzzy). JPEG, not PNG, so the
+  // file is not expanded back into full bitmaps when it is saved.
   final scale = math.min(2.0, 1600 / math.max(page.width, page.height));
   final width = math.max(1, (page.width * scale).round());
   final height = math.max(1, (page.height * scale).round());
@@ -125,8 +138,16 @@ Future<Uint8List> _rasterize(DocPage page) async {
   final picture = recorder.endRecording();
   final image = await picture.toImage(width, height);
   picture.dispose();
-  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
   image.dispose();
   if (data == null) throw const FormatException('page');
-  return data.buffer.asUint8List();
+  final raw = Uint8List.fromList(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+  final decoded = img.Image.fromBytes(
+    width: width,
+    height: height,
+    bytes: raw.buffer,
+    numChannels: 4,
+    order: img.ChannelOrder.rgba,
+  );
+  return img.encodeJpg(decoded, quality: 92, chroma: img.JpegChroma.yuv444);
 }

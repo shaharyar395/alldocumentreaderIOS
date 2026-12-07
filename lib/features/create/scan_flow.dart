@@ -235,7 +235,7 @@ enum ScanSource { ask, camera, gallery }
 /// transparent sheet: two 56dp rows in a bg_white_round card, a separate Cancel card, 16sp bold).
 Future<ScanSource?> chooseScanSource(BuildContext context, {bool imageToPdf = false}) {
   final s = S.of(context);
-  if (imageToPdf) IosAnalytics.log('image_to_pdf_selection_screen_active');
+  if (imageToPdf) IosAnalytics.screenView('image_source', entryMethod: 'create_sheet', feature: 'image_to_pdf');
   return showModalBottomSheet<ScanSource>(
     context: context,
     useSafeArea: true,
@@ -247,7 +247,7 @@ Future<ScanSource?> chooseScanSource(BuildContext context, {bool imageToPdf = fa
       Widget row(String label, ScanSource? value, BorderRadius radius, [String? event]) => InkWell(
             borderRadius: radius,
             onTap: () {
-              if (event != null) IosAnalytics.log(event);
+              if (event != null) IosAnalytics.select(event.replaceAll('_tapped', '').replaceAll('_selected', ''), screen: 'image_source', feature: 'image_to_pdf');
               Navigator.pop(sheet, value);
             },
             child: SizedBox(
@@ -328,13 +328,13 @@ Future<List<ScanPage>> addScanPages(
     cropped = shots.fromScanner;
     if (imageToPdf && paths.isNotEmpty) {
       job.fromCamera = true;
-      IosAnalytics.log('scanned_captured_a_photo');
+      IosAnalytics.featureStep('image_to_pdf', step: 2, name: 'processing_started');
     }
   } else {
     paths = await pickGalleryImages();
     if (imageToPdf && paths.isNotEmpty) {
       job.fromGallery = true;
-      IosAnalytics.log('image_choosed_from_galary');
+      IosAnalytics.featureStep('image_to_pdf', step: 2, name: 'file_selected');
     }
   }
   if (paths.isEmpty || !context.mounted) return const [];

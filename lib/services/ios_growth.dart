@@ -5,9 +5,10 @@ import 'package:adjust_sdk/adjust_config.dart';
 import 'package:adjust_sdk/adjust_event.dart';
 import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 
-/// iOS-only Firebase Analytics and Adjust. Android is left alone.
+/// iOS-only Firebase Analytics, Crashlytics, and Adjust. Android is left alone.
 class IosGrowth {
   IosGrowth._();
 
@@ -27,6 +28,13 @@ class IosGrowth {
       if (Firebase.apps.isEmpty) await Firebase.initializeApp();
       // The downloaded plist had collection off. Turn it on so these events are stored.
       await FirebaseAnalytics.instance.setAnalyticsCollectionEnabled(true);
+      await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
+      // Flutter framework errors and uncaught async errors on iOS.
+      FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+      PlatformDispatcher.instance.onError = (error, stack) {
+        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+        return true;
+      };
     } catch (error) {
       debugPrint('firebase: $error');
     }
@@ -39,7 +47,7 @@ class IosGrowth {
     }
   }
 
-  /// Adjust impression plus GA4 `ad_impression` named by [format] (banner, interstitial, app_open, native, rewarded).
+  /// Adjust impression. Firebase uses `custom_ads` for [format] (banner, interstitial, app_open, native, rewarded).
   static void adImpression({String format = 'banner'}) {
     if (!_ready || !Platform.isIOS) return;
     try {
@@ -47,7 +55,6 @@ class IosGrowth {
     } catch (error) {
       debugPrint('adjust ad_impression: $error');
     }
-    _firebase('ad_impression', {'ad_format': format});
   }
 
   static void adRevenue(double amount, String currency) {
@@ -63,16 +70,14 @@ class IosGrowth {
     _firebase('ad_revenue_adjust', {'value': amount, 'currency': code});
   }
 
-  static void startTrial() => _event(_startTrial, 'start_trial');
-
-  static void _event(String token, String name) {
+  /// Adjust only. Firebase records the trial as `subscription_event`.
+  static void startTrial() {
     if (!_ready || !Platform.isIOS) return;
     try {
-      Adjust.trackEvent(AdjustEvent(token));
+      Adjust.trackEvent(AdjustEvent(_startTrial));
     } catch (error) {
-      debugPrint('adjust $name: $error');
+      debugPrint('adjust start_trial: $error');
     }
-    _firebase(name);
   }
 
   static void _firebase(String name, [Map<String, Object> params = const {}]) {

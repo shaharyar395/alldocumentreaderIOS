@@ -13,7 +13,6 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
-import '../../services/app_analytics.dart';
 import '../../services/ocr_service.dart';
 import '../../services/ios_analytics.dart';
 import '../premium/tool_unlock.dart';
@@ -65,8 +64,7 @@ Future<void> showCreateSheet(BuildContext context) {
       final c = NC.of(sheet);
       final still = MediaQuery.maybeDisableAnimationsOf(sheet) ?? false;
       void run(String item, Future<void> Function() action) {
-        logEvent('create_tap', {'item': item});
-        logEvent('create_${item}_tapped');
+        IosAnalytics.featureStart(item, source: IosAnalytics.currentScreen);
         final animation = ModalRoute.of(sheet)?.animation;
         Navigator.pop(sheet);
         // iOS rejects a camera or file picker that is presented while this sheet is still
@@ -244,7 +242,7 @@ Future<void> importFiles(BuildContext context) async {
     result = null;
   }
   if (result == null || result.files.isEmpty || !context.mounted) return;
-  IosAnalytics.log('import_file_pick_file_tapped');
+  IosAnalytics.featureStep('import_files', step: 1, name: 'file_selected');
   final file = result.files.first;
   if (kindForName(file.name) == DocKind.other) {
     showToast(context, s.t('unsupportedTitle'));
@@ -273,7 +271,7 @@ Future<void> importFiles(BuildContext context) async {
 /// Tools → Image to PDF ([camera] false: "Take a photo / Choose from gallery / Cancel") or
 /// Scan to PDF ([camera] true: the document scanner straight away) → page editor.
 Future<void> pickImages(BuildContext context, {required bool camera}) {
-  logEvent(camera ? 'scan_camera_tapped' : 'scan_gallery_tapped');
+  IosAnalytics.featureStep(camera ? 'scan_to_pdf' : 'image_to_pdf', step: 1, name: camera ? 'camera_opened' : 'gallery_opened');
   return camera ? startScanToPdf(context) : startImageToPdf(context);
 }
 
@@ -290,7 +288,6 @@ Future<void> imageToPdfFromList(BuildContext context) async {
   job.imageToPdf = true;
   job.fromGallery = true;
   job.pages.add(job.newPage(pick.path));
-  IosAnalytics.log('image_choosed_from_galary');
   await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ImagePdfPage(job: job)));
 }
 
@@ -301,12 +298,14 @@ Future<void> createBlankPdf(BuildContext context) {
   });
 }
 
-/// Formats the converters can read (Android ConvertKind.canConvert): old binary .doc / .ppt
-/// (and rtf, odt …) are not supported.
+/// Formats PPT to PDF and Word to PDF accept: every type the picker lists, including older
+/// PowerPoint and Word files, OpenDocument and pictures' companion text formats.
 bool canConvertOffice(String name, {required bool slides}) {
   final dot = name.lastIndexOf('.');
   final ext = dot == -1 ? '' : name.substring(dot + 1).toLowerCase();
-  return slides ? const {'pptx', 'ppsx', 'potx'}.contains(ext) : const {'docx', 'docm', 'dotx', 'txt'}.contains(ext);
+  return slides
+      ? const {'ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp'}.contains(ext)
+      : const {'doc', 'docx', 'docm', 'dot', 'dotx', 'rtf', 'odt', 'txt'}.contains(ext);
 }
 
 /// Word to PDF (Word / TXT) or PPT to PDF: "Select a file" → the pages, with "Convert to PDF"
@@ -346,8 +345,6 @@ Future<void> convertOffice(
     if (pick == null || !context.mounted) return;
     final pickedPath = pick.path;
     final pickedName = pick.name;
-    final screen = slides ? 'ppt_to_pdf' : 'word_to_pdf';
-    IosAnalytics.log('${screen}_file_selected', {'file_type': slides ? 'ppt' : 'word', 'screen': screen});
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ConvertPreviewPage(
@@ -370,8 +367,8 @@ Future<void> convertOffice(
   if (!context.mounted) return;
   final screen = slides ? 'ppt_to_pdf' : 'word_to_pdf';
   IosAnalytics.activate(screen);
-  if (entry != null) IosAnalytics.log('${screen}_file_selected', {'file_type': slides ? 'ppt' : 'word', 'screen': screen});
-  IosAnalytics.log('convert_button_tapped', {'screen': screen});
+  if (entry != null) IosAnalytics.featureStep(screen, step: 1, name: 'file_selected');
+  IosAnalytics.featureStep(screen, step: 2, name: 'processing_started');
   final pill = ProgressPill(context)..show(s.t('convertingProgress', {'percent': '0'}));
   try {
     Uint8List bytes;
@@ -434,7 +431,6 @@ Future<void> convertPdfToWord(
     if (pick == null || !context.mounted) return;
     final pickedPath = pick.path;
     final pickedName = pick.name;
-    IosAnalytics.log('pdf_to_word_file_selected', {'file_type': 'pdf', 'screen': 'pdf_to_word'});
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ConvertPreviewPage(
@@ -456,8 +452,8 @@ Future<void> convertPdfToWord(
   }
   if (!context.mounted) return;
   IosAnalytics.activate('pdf_to_word');
-  if (entry != null) IosAnalytics.log('pdf_to_word_file_selected', {'file_type': 'pdf', 'screen': 'pdf_to_word'});
-  IosAnalytics.log('convert_button_tapped', {'screen': 'pdf_to_word'});
+  if (entry != null) IosAnalytics.featureStep('pdf_to_word', step: 1, name: 'file_selected');
+  IosAnalytics.featureStep('pdf_to_word', step: 2, name: 'processing_started');
   final pill = ProgressPill(context)..show(s.t('convertingProgress', {'percent': '0'}));
   try {
     final Uint8List docx;

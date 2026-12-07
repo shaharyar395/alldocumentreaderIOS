@@ -22,7 +22,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
-import '../../services/app_analytics.dart';
+import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../../widgets/file_row.dart';
@@ -290,8 +290,7 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
   /// A tile without access (Android): the dialog, and the category opens once access is given.
   Future<void> _onTileTap(_Tile tile) async {
     final type = tile.directories ? 'directories' : (tile.kind?.name ?? 'all');
-    logEvent('file_type_tap', {'file_type': type});
-    logEvent(type == 'all' ? 'all_files_format_tapped' : '${type}_type_format_tapped');
+    IosAnalytics.select('file_type_$type', contentType: 'card', selectionValue: type, screen: 'all_files');
     if (await needsAccessGate()) {
       if (!mounted) return;
       _pendingTile = tile;
@@ -483,7 +482,7 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
                   iconPadding: 13,
                   tooltip: s.t('getPremium'),
                   onTap: () {
-                    logEvent('all_files_premium_tapped');
+                    IosAnalytics.select('premium', screen: 'all_files', feature: 'premium');
                     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const PremiumPage()));
                   },
                 ),
@@ -492,7 +491,7 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
                   icon: ND.icSearch,
                   tooltip: s.t('search'),
                   onTap: () {
-                    logEvent('all_files_search_tapped');
+                    IosAnalytics.select('search', screen: 'all_files');
                     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SearchPage()));
                   },
                 ),
@@ -571,7 +570,7 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
                           index: bookmarks ? 1 : 0,
                           onSelect: (i) {
                             if ((i == 1) == homeShowBookmarks.value) return;
-                            logEvent(i == 0 ? 'recent_btn_clicked' : 'bookmarks_btn_clicked');
+                            IosAnalytics.select(i == 0 ? 'recent' : 'bookmarks', contentType: 'bottom_tab', screen: 'all_files');
                             homeShowBookmarks.value = i == 1;
                           },
                         ),

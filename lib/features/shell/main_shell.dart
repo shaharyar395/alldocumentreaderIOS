@@ -11,7 +11,6 @@ import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
 import '../../native/native_shapes.dart';
-import '../../services/app_analytics.dart';
 import '../../services/ios_analytics.dart';
 import '../../services/local_reminders.dart';
 import '../../services/platform_bridge.dart';
@@ -92,7 +91,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
     if (_ready) return;
     _ready = true;
     _index = 0;
-    IosAnalytics.activate(_shellScreen(_index));
+    IosAnalytics.activate(_shellScreen(_index), {'entry_method': 'bottom_nav'});
     PlatformBridge.widgetAction.addListener(_onWidgetAction);
     if (!_notifHooked) {
       _notifHooked = true;
@@ -128,7 +127,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
   /// Back on the main screen from another page: sometimes "Do you think … is helpful?".
   @override
   void didPopNext() {
-    IosAnalytics.activate(_shellScreen(_index));
+    IosAnalytics.activate(_shellScreen(_index), {'entry_method': 'back_button'});
     final settings = AppScope.of(context).settings;
     if (!settings.coachSeen || !HelpfulPrompt.shouldShow(settings)) return;
     Future<void>.delayed(const Duration(milliseconds: 700), () {
@@ -172,7 +171,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
     // The bar already rebuilt above. setTab used to notify the whole app, which rebuilt every
     // screen on the tab tap and made the switch feel stuck.
     AppScope.of(context).settings.setTab(value, notify: false);
-    IosAnalytics.activate(_shellScreen(value));
+    IosAnalytics.activate(_shellScreen(value), {'entry_method': 'bottom_nav'});
   }
 
   String _shellScreen(int index) => switch (index) {
@@ -209,7 +208,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
                         children: [HomeTab(onHintsReady: _onHintsReady, visible: _index == 0), const ToolsTab(), const SettingsTab()],
                       ),
                     ),
-                    ColoredBox(color: c.bgScreen, child: const BannerSlot(testAd: true)),
+                    ColoredBox(color: c.bgScreen, child: const BannerSlot()),
                     SafeArea(
                       top: false,
                       child: Padding(
@@ -220,7 +219,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
                           icons: const [(ND.icNavFilesOn, ND.icNavFilesOff), (ND.icNavToolsOn, ND.icNavToolsOff), (ND.icNavSettingsOn, ND.icNavSettingsOff)],
                           onSelect: _selectTab,
                           onCreate: () {
-                            logEvent('create_open', {'screen': const ['home', 'tools', 'settings'][_index]});
+                            IosAnalytics.select('btn_create', contentType: 'button', screen: const ['all_files', 'tools', 'settings'][_index]);
                             showCreateSheet(context);
                           },
                           createLabel: s.t('dsCreateNew'),

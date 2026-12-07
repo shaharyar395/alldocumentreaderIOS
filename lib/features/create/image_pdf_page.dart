@@ -268,8 +268,6 @@ class _ImagePdfPageState extends State<ImagePdfPage> {
         return;
       }
       final job = widget.job;
-      if (job.imageToPdf && job.fromCamera) IosAnalytics.log('scanned_image_converted_to_pdf');
-      if (job.imageToPdf && job.fromGallery) IosAnalytics.log('galary_image_converted_to_pdf');
       IosAnalytics.converted(job.imageToPdf ? 'image' : 'scan', 'pdf');
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;

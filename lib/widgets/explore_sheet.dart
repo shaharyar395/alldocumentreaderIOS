@@ -102,15 +102,12 @@ class _ExploreSheetState extends State<_ExploreSheet> {
               const SizedBox(height: 4),
               Text(s.t('dontMissApps'), textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: c.textSecondary)),
               const SizedBox(height: 16),
+              if (ads == null || pages.isNotEmpty)
               SizedBox(
                 height: _perPage * (_rowHeight + 8),
                 child: ads == null
                     ? Center(child: SizedBox(width: 32, height: 32, child: CircularProgressIndicator(strokeWidth: 3, color: c.primary)))
-                    : pages.isEmpty
-                        ? Center(
-                            child: Text(s.t('exploreNothing'), textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: c.textSecondary)),
-                          )
-                        : PageView.builder(
+                    : PageView.builder(
                             controller: _pager,
                             itemCount: pages.length,
                             onPageChanged: (value) => setState(() => _page = value),

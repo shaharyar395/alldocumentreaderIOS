@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show AppLifecycleState;
 
 import 'package:app_tracking_transparency/app_tracking_transparency.dart';
@@ -8,7 +9,6 @@ import 'package:flutter/material.dart' show AppLifecycleListener, Brightness, Co
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../core/settings/app_settings.dart';
-import 'ad_manager.dart';
 import 'ad_remote_config.dart';
 import 'in_app_messages.dart';
 import 'ios_analytics.dart';
@@ -45,6 +45,7 @@ class AdUnits {
 class AdService {
   AdService(this.settings) {
     AdRemoteConfig.changes.addListener(_onRemoteConfig);
+    settings.addListener(_onPremiumChanged);
   }
 
   final AppSettings settings;
@@ -64,9 +65,25 @@ class AdService {
   }
   AppOpenAd? _appOpen;
   DateTime? _appOpenAt;
-  Future<AppOpenAd?>? _appOpenLoading;
+  bool _appOpenLoading = false;
   int _appOpenEpoch = 0;
+  int _appOpenFailures = 0;
+  Timer? _appOpenRetry;
   bool _started = false;
+  bool _startingAds = false;
+  bool _consentBusy = false;
+
+  InterstitialAd? _interstitial;
+  DateTime? _interstitialAt;
+  bool _interstitialLoading = false;
+  int _interstitialEpoch = 0;
+  int _interstitialFailures = 0;
+  Timer? _interstitialRetry;
+
+  RewardedAd? _rewarded;
+  bool _rewardedLoading = false;
+  int _rewardedEpoch = 0;
+  Completer<void>? _rewardedDone;
 
   /// "Get Premium" after the category ad was already offered in this app run.
   bool premiumOfferedThisRun = false;
@@ -106,13 +123,16 @@ class AdService {
   Future<void> bootstrap() async {
     if (_started || Platform.environment.containsKey('FLUTTER_TEST')) return;
     _started = true;
-    // the App Open ad is the first one shown: start loading it as soon as the SDK is up
-    unawaited(_startup.future.then((_) {
-      if (canShow) _preloadAppOpen();
-    }));
     try {
-      // Google's order: the UMP consent form first, then (iOS) Apple's tracking question, then
-      // the SDK
+      // Consent already given on an earlier run: start loading now so the launch ad has time.
+      if (await ConsentInformation.instance.canRequestAds()) {
+        unawaited(_startAds());
+      }
+    } catch (error) {
+      debugPrint('consent: $error');
+    }
+    try {
+      _consentBusy = true;
       ConsentInformation.instance.requestConsentInfoUpdate(
         ConsentRequestParameters(),
         () async {
@@ -121,16 +141,19 @@ class AdService {
           } catch (error) {
             debugPrint('consent form: $error');
           }
+          _consentBusy = false;
           await _requestTracking();
           await _startAds();
         },
         (error) async {
           debugPrint('consent update: $error');
+          _consentBusy = false;
           await _requestTracking();
           await _startAds();
         },
       );
     } catch (error) {
+      _consentBusy = false;
       debugPrint('ads bootstrap: $error');
       if (!_startup.isCompleted) _startup.complete();
     }
@@ -147,9 +170,11 @@ class AdService {
       if (!await _whenActive(const Duration(seconds: 30))) return;
       await Future<void>.delayed(const Duration(milliseconds: 400));
       if (!await _whenActive(const Duration(seconds: 30))) return;
-      IosAnalytics.log('att_permission_prompted', {'screen': 'home'});
       final decision = await AppTrackingTransparency.requestTrackingAuthorization();
-      IosAnalytics.log('att_permission_result', {'result': decision.name, 'screen': 'home'});
+      IosAnalytics.permission(
+        type: 'app_tracking',
+        status: decision == TrackingStatus.authorized ? 'granted' : (decision == TrackingStatus.restricted ? 'permanently_denied' : 'denied'),
+      );
     } catch (error) {
       debugPrint('tracking: $error');
     }
@@ -172,88 +197,109 @@ class AdService {
   }
 
   Future<void> _startAds() async {
+    if (_startingAds) {
+      if (!_startup.isCompleted) await _startup.future;
+      return;
+    }
+    _startingAds = true;
     try {
-      await AdManager.instance.start();
+      await MobileAds.instance.initialize();
       ready = true;
-      _preloadAppOpen();
-      loadNativeAds();
+      if (canShow) {
+        _loadAppOpen();
+        _loadInterstitial();
+        loadNativeAds();
+      }
     } catch (error) {
       debugPrint('ads init: $error');
     }
     if (!_startup.isCompleted) _startup.complete();
   }
 
-  /// A loaded App Open ad that is still valid (Google: they expire after 4 hours).
-  AppOpenAd? _takeAppOpen() {
-    final ad = _appOpen;
-    final at = _appOpenAt;
-    _appOpen = null;
-    _appOpenAt = null;
-    if (ad != null && at != null && DateTime.now().difference(at) > const Duration(hours: 4)) {
-      ad.dispose();
-      return null;
+  /// Premium ended: load app open and the interstitial again. Premium on: drop every loaded ad.
+  void _onPremiumChanged() {
+    if (settings.premium || !AdRemoteConfig.adsEnabled) {
+      _dropLoadedAds();
+      return;
     }
-    return ad;
+    if (!ready) return;
+    _loadAppOpen();
+    _loadInterstitial();
+  }
+
+  /// The app went to the background. A full-screen ad does not count as leaving.
+  void onBackground() {
+    if (!ready || settings.premium || !AdRemoteConfig.adsEnabled || fullScreenActive) return;
+    _loadAppOpen();
   }
 
   /// After the loading screen (up to 12 s) and "Welcome back" (up to 8 s): the App Open ad.
-  /// Waits for consent and for the ad to load, with one retry. If none loads, a ready interstitial
-  /// is shown instead. The caller then shows the next screen with no fade, after it is visible.
+  /// When that wait ends with no app-open ad, a ready interstitial is shown instead. That
+  /// fallback ignores the 45-second gap. A stuck consent check cannot hold the screen past
+  /// the wait plus 8 seconds.
   Future<void> showAppOpen({Duration wait = const Duration(seconds: 12)}) async {
-    if (settings.premium || kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return;
-    final deadline = DateTime.now().add(wait);
-    Duration left() {
-      final rest = deadline.difference(DateTime.now());
-      return rest.isNegative ? Duration.zero : rest;
-    }
-
+    if (settings.premium || !AdRemoteConfig.adsEnabled || kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    if (_fullScreen && !_hasAppOpen && !_hasInterstitial) _fullScreen = false;
+    if (_fullScreen) return;
+    final begun = DateTime.now();
+    final hardStop = begun.add(wait + const Duration(seconds: 8));
     try {
-      if (!ready) await _startup.future.timeout(left(), onTimeout: () {});
-      if (!canShow) return;
-      var ad = _takeAppOpen();
-      for (var attempt = 0; ad == null && attempt < 2 && left() > Duration.zero; attempt++) {
-        _preloadAppOpen();
-        await _appOpenLoading?.timeout(left(), onTimeout: () => null);
-        ad = _takeAppOpen();
-      }
-      if (ad == null) {
-        debugPrint('app open: none loaded in time');
-        if (AdRemoteConfig.interstitialAds) {
-          while (!await AdManager.instance.hasInterstitial() && left() > Duration.zero) {
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-          }
-          if (await AdManager.instance.hasInterstitial()) {
-            await showInterstitial(force: true, untilClosed: true);
-          }
+      while (DateTime.now().isBefore(hardStop)) {
+        if (settings.premium || !AdRemoteConfig.adsEnabled) return;
+        if (_fullScreen) return;
+        if (_consentBusy && !ready) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          continue;
         }
-        _preloadAppOpen();
+        final timeUp = !DateTime.now().isBefore(begun.add(wait));
+        final ad = _takeAppOpen();
+        if (ad != null) {
+          await _presentAppOpen(ad);
+          return;
+        }
+        if (!timeUp) {
+          _loadAppOpen();
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          continue;
+        }
+        if (AdRemoteConfig.interstitialAds && _hasInterstitial) {
+          await showInterstitial(force: true, untilClosed: true);
+        }
+        _loadAppOpen();
         return;
       }
-      final done = Completer<void>();
-      ad.fullScreenContentCallback = FullScreenContentCallback(
-        onAdShowedFullScreenContent: (_) => IosAnalytics.log('app_open_ad_displayed'),
-        onAdImpression: (_) => IosGrowth.adImpression(format: 'app_open'),
-        onAdDismissedFullScreenContent: (ad) {
-          IosAnalytics.log('app_open_ad_closed');
-          _closed();
-          ad.dispose();
-          if (!done.isCompleted) done.complete();
-        },
-        onAdFailedToShowFullScreenContent: (ad, error) {
-          debugPrint('app open show: $error');
-          _closed();
-          ad.dispose();
-          if (!done.isCompleted) done.complete();
-        },
-      );
-      _opened();
-      await ad.show();
-      await done.future.timeout(const Duration(minutes: 2), onTimeout: () {});
     } catch (error) {
       debugPrint('app open: $error');
       if (_fullScreen) _closed();
     }
-    _preloadAppOpen();
+    _loadAppOpen();
+  }
+
+  Future<void> _presentAppOpen(AppOpenAd ad) async {
+    final done = Completer<void>();
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('app_open', placement: 'app_open'),
+      onAdImpression: (_) => IosGrowth.adImpression(format: 'app_open'),
+      onAdDismissedFullScreenContent: (ad) {
+        IosAnalytics.adClosed('app_open');
+        _lastInterstitial = DateTime.now();
+        _closed();
+        ad.dispose();
+        _loadAppOpen();
+        if (!done.isCompleted) done.complete();
+      },
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        debugPrint('app open show: $error');
+        IosAnalytics.adShown('app_open', status: 'not_ready', placement: 'app_open', error: 'show_failed');
+        _closed();
+        ad.dispose();
+        _loadAppOpen();
+        if (!done.isCompleted) done.complete();
+      },
+    );
+    _opened();
+    await ad.show();
+    await done.future.timeout(const Duration(minutes: 2), onTimeout: () {});
   }
 
   /// Shows the ready interstitial. At most once every 45 seconds unless [force].
@@ -264,56 +310,78 @@ class AdService {
     if (!canShow || !AdRemoteConfig.interstitialAds || _fullScreen) return false;
     final last = _lastInterstitial;
     if (!force && last != null && DateTime.now().difference(last) < const Duration(seconds: 45)) {
+      _loadInterstitial();
       return false;
     }
-    if (honorCooldown && !_fileTypeCooldownElapsed) return false;
+    if (honorCooldown && !_fileTypeCooldownElapsed) {
+      _loadInterstitial();
+      return false;
+    }
     if (wait) {
       final deadline = DateTime.now().add(const Duration(seconds: 8));
-      while (!await AdManager.instance.hasInterstitial() && DateTime.now().isBefore(deadline)) {
+      while (!_hasInterstitial && DateTime.now().isBefore(deadline)) {
         if (!canShow || !AdRemoteConfig.interstitialAds || _fullScreen) return false;
         if (honorCooldown && !_fileTypeCooldownElapsed) return false;
+        _loadInterstitial();
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
     }
-    if (!await AdManager.instance.hasInterstitial()) {
+    final ad = _takeInterstitial();
+    if (ad == null) {
       debugPrint('interstitial: none, continue');
+      if (wait) IosAnalytics.adShown('interstitial', status: 'not_ready', error: 'not_loaded');
+      _loadInterstitial();
       return false;
     }
     final closed = Completer<bool>();
-    _opened();
-    final started = await AdManager.instance.showInterstitial(
-      onShown: () => IosAnalytics.adShown('interstitial'),
-      onImpression: () => IosGrowth.adImpression(format: 'interstitial'),
-      onDismissed: () {
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('interstitial', placement: 'interstitial'),
+      onAdImpression: (_) => IosGrowth.adImpression(format: 'interstitial'),
+      onAdDismissedFullScreenContent: (ad) {
         final closedAt = DateTime.now();
         _lastInterstitial = closedAt;
         if (honorCooldown) _fileTypeShownAt = closedAt;
         IosAnalytics.adClosed('interstitial');
         _closed();
+        ad.dispose();
+        _loadInterstitial();
         if (!closed.isCompleted) closed.complete(true);
       },
-      onFailed: () {
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        debugPrint('interstitial show: $error');
+        IosAnalytics.adShown('interstitial', status: 'not_ready', error: 'show_failed');
         _closed();
+        ad.dispose();
+        _loadInterstitial();
         if (!closed.isCompleted) closed.complete(false);
       },
     );
-    if (!started) {
+    ad.onPaidEvent = (ad, micros, precision, currency) {
+      IosGrowth.adRevenue(micros / 1000000.0, currency);
+    };
+    _opened();
+    try {
+      await ad.show();
+    } catch (error) {
+      debugPrint('interstitial: $error');
       if (_fullScreen) _closed();
+      ad.dispose();
+      _loadInterstitial();
       if (!closed.isCompleted) closed.complete(false);
       return false;
     }
-    if (!untilClosed) return true;
-    return closed.future.timeout(const Duration(minutes: 2), onTimeout: () => true);
+    return closed.future.timeout(const Duration(minutes: 2), onTimeout: () => untilClosed);
   }
 
   /// A Remote Config value changed (Ads.applyRemoteConfig): drop what is now switched off or
   /// was loaded with the other kind of unit (real / demo), then load what is switched on.
   void _onRemoteConfig() {
     if (!AdRemoteConfig.adsEnabled) _dropLoadedAds();
+    if (!AdRemoteConfig.interstitialAds) _dropInterstitial();
     if (!AdRemoteConfig.nativeAds) _dropNatives();
     if (!canShow) return;
-    _preloadAppOpen();
-    unawaited(AdManager.instance.start());
+    _loadAppOpen();
+    if (AdRemoteConfig.interstitialAds) _loadInterstitial();
     loadNativeAds();
   }
 
@@ -325,11 +393,35 @@ class AdService {
 
   void _dropLoadedAds() {
     _appOpenEpoch++;
+    _appOpenRetry?.cancel();
+    _appOpenRetry = null;
+    _appOpenLoading = false;
     _appOpen?.dispose();
     _appOpen = null;
     _appOpenAt = null;
-    _appOpenLoading = null;
+    _dropInterstitial();
+    _dropRewarded();
     _dropNatives();
+  }
+
+  void _dropInterstitial() {
+    _interstitialEpoch++;
+    _interstitialRetry?.cancel();
+    _interstitialRetry = null;
+    _interstitialLoading = false;
+    _interstitial?.dispose();
+    _interstitial = null;
+    _interstitialAt = null;
+  }
+
+  void _dropRewarded() {
+    _rewardedEpoch++;
+    _rewardedLoading = false;
+    _rewarded?.dispose();
+    _rewarded = null;
+    final pending = _rewardedDone;
+    _rewardedDone = null;
+    if (pending != null && !pending.isCompleted) pending.complete();
   }
 
   void _dropNatives() {
@@ -365,6 +457,11 @@ class AdService {
     if (!canShow || !AdRemoteConfig.nativeAds || _nativeLoading) return;
     final at = _nativeAt;
     if (_natives.isNotEmpty && at != null && DateTime.now().difference(at) < const Duration(minutes: 50)) return;
+    for (final old in _natives) {
+      old.dispose();
+    }
+    _natives.clear();
+    _nativeAt = null;
     _nativeLoading = true;
     final done = Completer<void>();
     _nativeDone = done;
@@ -452,10 +549,17 @@ class AdService {
     if (!canShow || !AdRemoteConfig.nativeAds) return null;
     final done = Completer<NativeAd?>();
     late final NativeAd ad;
+    final dark = switch (settings.themeMode) {
+      ThemeMode.dark => true,
+      ThemeMode.light => false,
+      ThemeMode.system => WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
+    };
     ad = NativeAd(
       adUnitId: AdUnits.native,
+      factoryId: 'resultNative',
       request: const AdRequest(),
-      nativeTemplateStyle: NativeTemplateStyle(templateType: TemplateType.medium, cornerRadius: 12),
+      customOptions: {'dark': dark},
+      nativeAdOptions: NativeAdOptions(adChoicesPlacement: AdChoicesPlacement.topRightCorner),
       listener: NativeAdListener(
         onAdLoaded: (loaded) {
           if (!canShow || !AdRemoteConfig.nativeAds) {
@@ -479,10 +583,7 @@ class AdService {
       ),
     );
     ad.load();
-    return done.future.timeout(const Duration(seconds: 8), onTimeout: () {
-      ad.dispose();
-      return null;
-    });
+    return done.future;
   }
 
   /// After the sheet that showed them closed: native ads are used once, then fresh ones load.
@@ -514,77 +615,207 @@ class AdService {
     );
   }
 
-  /// Starts loading an App Open ad unless one is loaded (and fresh) or already loading.
-  void _preloadAppOpen() {
-    if (!canShow || _appOpenLoading != null) return;
+  bool get _hasAppOpen {
     final at = _appOpenAt;
-    if (_appOpen != null && at != null && DateTime.now().difference(at) < const Duration(hours: 4)) return;
-    final epoch = _appOpenEpoch;
-    _appOpenLoading = _loadAppOpen().then((ad) {
-      if (epoch != _appOpenEpoch) {
-        ad?.dispose();
-        return null;
-      }
-      _appOpenLoading = null;
-      if (ad != null) {
-        _appOpen?.dispose();
-        _appOpen = ad;
-        _appOpenAt = DateTime.now();
-      }
-      return ad;
-    });
+    if (_appOpen != null && at != null && DateTime.now().difference(at) >= const Duration(hours: 4)) {
+      _appOpen?.dispose();
+      _appOpen = null;
+      _appOpenAt = null;
+    }
+    return _appOpen != null;
   }
 
-  Future<AppOpenAd?> _loadAppOpen() {
-    final done = Completer<AppOpenAd?>();
+  AppOpenAd? _takeAppOpen() {
+    if (!_hasAppOpen) return null;
+    final ad = _appOpen;
+    _appOpen = null;
+    _appOpenAt = null;
+    return ad;
+  }
+
+  /// Loads one production app-open ad. A failure retries after 5s, then 15s, 45s, at most 2 minutes.
+  void _loadAppOpen() {
+    if (!ready || !AdRemoteConfig.adsEnabled || settings.premium || _appOpenLoading || _hasAppOpen || _appOpenRetry != null) return;
+    _appOpenLoading = true;
+    final epoch = _appOpenEpoch;
     AppOpenAd.load(
-      adUnitId: Platform.isIOS ? AdManager.appOpenTestId : AdUnits.appOpen,
+      adUnitId: AdUnits.appOpen,
       request: const AdRequest(),
       adLoadCallback: AppOpenAdLoadCallback(
         onAdLoaded: (ad) {
-          if (!canShow) {
+          if (epoch != _appOpenEpoch || !AdRemoteConfig.adsEnabled || settings.premium) {
+            _appOpenLoading = false;
             ad.dispose();
-            if (!done.isCompleted) done.complete(null);
             return;
           }
           _notePaid(ad);
-          if (!done.isCompleted) done.complete(ad);
+          _appOpen?.dispose();
+          _appOpen = ad;
+          _appOpenAt = DateTime.now();
+          _appOpenLoading = false;
+          _appOpenFailures = 0;
         },
         onAdFailedToLoad: (error) {
           debugPrint('app open load: ${error.message}');
           noteLoadError(error);
-          if (!done.isCompleted) done.complete(null);
+          if (epoch != _appOpenEpoch) return;
+          _appOpenLoading = false;
+          _appOpen = null;
+          _appOpenAt = null;
+          final waitMs = math.min(120000, 5000 * math.pow(3, _appOpenFailures).round());
+          _appOpenFailures++;
+          _appOpenRetry?.cancel();
+          _appOpenRetry = Timer(Duration(milliseconds: waitMs), () {
+            _appOpenRetry = null;
+            _loadAppOpen();
+          });
         },
       ),
     );
-    return done.future;
   }
 
-  /// The unlock sheet opens: the rewarded preloader is already filling a buffer of 1.
+  bool get _hasInterstitial {
+    final at = _interstitialAt;
+    if (_interstitial != null && at != null && DateTime.now().difference(at) > const Duration(minutes: 50)) {
+      _interstitial?.dispose();
+      _interstitial = null;
+      _interstitialAt = null;
+    }
+    return _interstitial != null;
+  }
+
+  InterstitialAd? _takeInterstitial() {
+    if (!_hasInterstitial) return null;
+    final ad = _interstitial;
+    _interstitial = null;
+    _interstitialAt = null;
+    return ad;
+  }
+
+  /// One production interstitial. A failure retries after 3s, then 6s, 12s, at most 60s.
+  void _loadInterstitial() {
+    if (!ready || !canShow || !AdRemoteConfig.interstitialAds || _interstitialLoading || _hasInterstitial || _interstitialRetry != null) return;
+    _interstitialLoading = true;
+    final epoch = _interstitialEpoch;
+    InterstitialAd.load(
+      adUnitId: AdUnits.interstitial,
+      request: const AdRequest(),
+      adLoadCallback: InterstitialAdLoadCallback(
+        onAdLoaded: (ad) {
+          if (epoch != _interstitialEpoch || !canShow || !AdRemoteConfig.interstitialAds) {
+            _interstitialLoading = false;
+            ad.dispose();
+            return;
+          }
+          ad.onPaidEvent = (ad, micros, precision, currency) {
+            IosGrowth.adRevenue(micros / 1000000.0, currency);
+          };
+          _interstitial?.dispose();
+          _interstitial = ad;
+          _interstitialAt = DateTime.now();
+          _interstitialLoading = false;
+          _interstitialFailures = 0;
+        },
+        onAdFailedToLoad: (error) {
+          debugPrint('interstitial load: ${error.message}');
+          noteLoadError(error);
+          if (epoch != _interstitialEpoch) return;
+          _interstitialLoading = false;
+          _interstitial = null;
+          _interstitialAt = null;
+          final waitMs = math.min(60000, 3000 * math.pow(2, _interstitialFailures).round());
+          _interstitialFailures++;
+          _interstitialRetry?.cancel();
+          _interstitialRetry = Timer(Duration(milliseconds: waitMs), () {
+            _interstitialRetry = null;
+            _loadInterstitial();
+          });
+        },
+      ),
+    );
+  }
+
+  /// The unlock sheet is open. This is the only place a rewarded ad is requested.
   void preloadRewarded() {
-    if (!canShow) return;
-    unawaited(AdManager.instance.start());
+    if (!canShow || _rewarded != null || _rewardedLoading) return;
+    _loadRewarded();
   }
 
-  /// Shows the rewarded ad. True only after the reward is earned and the ad closes.
-  /// A premium user and a master ads-off flag never reach a request.
+  void _loadRewarded() {
+    if (!canShow || _rewarded != null || _rewardedLoading) return;
+    _rewardedLoading = true;
+    final epoch = _rewardedEpoch;
+    final done = Completer<void>();
+    _rewardedDone = done;
+    RewardedAd.load(
+      adUnitId: AdUnits.rewarded,
+      request: const AdRequest(),
+      rewardedAdLoadCallback: RewardedAdLoadCallback(
+        onAdLoaded: (ad) {
+          _rewardedLoading = false;
+          if (epoch != _rewardedEpoch || !canShow) {
+            ad.dispose();
+          } else {
+            _notePaid(ad);
+            _rewarded = ad;
+          }
+          if (!done.isCompleted) done.complete();
+        },
+        onAdFailedToLoad: (error) {
+          debugPrint('rewarded: ${error.message}');
+          noteLoadError(error);
+          if (epoch != _rewardedEpoch) return;
+          _rewardedLoading = false;
+          _rewarded = null;
+          if (!done.isCompleted) done.complete();
+        },
+      ),
+    );
+  }
+
+  /// True only after the reward is earned and the ad has closed. A failed load does not unlock.
   Future<bool> showRewarded() async {
     if (!canShow) return false;
-    if (!await AdManager.instance.hasRewarded()) {
-      await AdManager.instance.start();
-      final deadline = DateTime.now().add(const Duration(seconds: 8));
-      while (!await AdManager.instance.hasRewarded() && DateTime.now().isBefore(deadline)) {
-        if (!canShow) return false;
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
+    if (_rewarded == null) {
+      preloadRewarded();
+      final pending = _rewardedDone;
+      if (pending != null) await pending.future;
     }
-    if (!await AdManager.instance.hasRewarded()) return false;
-    _opened();
-    final earned = await AdManager.instance.showRewarded(
-      onImpression: () => IosGrowth.adImpression(format: 'rewarded'),
+    final ad = _rewarded;
+    _rewarded = null;
+    if (ad == null || !canShow) {
+      IosAnalytics.adShown('rewarded', status: 'not_ready', placement: 'tool_unlock', error: 'not_loaded');
+      return false;
+    }
+    final closed = Completer<bool>();
+    var earned = false;
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdImpression: (_) => IosGrowth.adImpression(format: 'rewarded'),
+      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('rewarded', placement: 'tool_unlock'),
+      onAdDismissedFullScreenContent: (ad) {
+        _closed();
+        ad.dispose();
+        if (!closed.isCompleted) closed.complete(earned);
+      },
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        debugPrint('rewarded show: $error');
+        IosAnalytics.adShown('rewarded', status: 'not_ready', placement: 'tool_unlock', error: 'show_failed');
+        _closed();
+        ad.dispose();
+        if (!closed.isCompleted) closed.complete(false);
+      },
     );
-    if (_fullScreen) _closed();
-    return earned;
+    _opened();
+    try {
+      await ad.show(onUserEarnedReward: (_, _) {
+        earned = true;
+      });
+    } catch (error) {
+      debugPrint('rewarded: $error');
+      if (_fullScreen) _closed();
+      if (!closed.isCompleted) closed.complete(false);
+    }
+    return closed.future.timeout(const Duration(minutes: 2), onTimeout: () => false);
   }
 
   void _notePaid(AdWithoutView ad) {

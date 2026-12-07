@@ -9,6 +9,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../services/ios_analytics.dart';
+import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../../widgets/file_row.dart';
 import '../files/files_ui.dart';
@@ -49,6 +50,7 @@ class PdfPickerPage extends StatefulWidget {
     this.rejectMessage,
     this.analyticsScreen,
     this.pickEvent,
+    this.addFromFiles = false,
   });
 
   final String title;
@@ -68,6 +70,9 @@ class PdfPickerPage extends StatefulWidget {
 
   /// The tool the user opened, logged when a file row is tapped. Not logged on cancel.
   final String? pickEvent;
+
+  /// iOS Edit Text: a + button that picks a PDF or picture from Files (On My iPhone, iCloud Drive).
+  final bool addFromFiles;
 
   @override
   State<PdfPickerPage> createState() => _PdfPickerPageState();
@@ -166,12 +171,39 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
 
   void _picked() {
     final event = widget.pickEvent;
-    if (event != null) IosAnalytics.log(event);
+    if (event != null) {
+      IosAnalytics.featureStep(event.replaceAll('_pick_file_tapped', ''), step: 1, name: 'file_selected');
+    }
   }
 
   void _continue() {
     final picks = [for (final path in _selected) _picks[path]].whereType<PdfPick>().toList();
     Navigator.of(context).pop(picks);
+  }
+
+  bool get _showAdd => widget.addFromFiles && Platform.isIOS && !_searching;
+
+  /// Files app: the chosen PDF or picture is listed here, then opened for Edit Text.
+  Future<void> _addFromFiles() async {
+    final paths = await PlatformBridge.pickIosFiles(widget.extensions);
+    if (!mounted || paths.isEmpty) return;
+    final library = AppScope.of(context).library;
+    final added = <PdfPick>[];
+    for (final path in paths) {
+      final entry = library.byPath(path) ?? await library.addFile(path, saved: false);
+      if (!mounted || entry == null || !widget.kinds.contains(entry.kind)) continue;
+      added.add(PdfPick(path: entry.fullPath, name: entry.name, bytes: entry.bytes, entry: entry, modified: entry.modified));
+    }
+    if (!mounted || added.isEmpty) return;
+    if (added.length == 1 && !widget.multiple) {
+      _choose(added.first);
+      return;
+    }
+    setState(() {
+      for (final pick in added) {
+        _picks[pick.path] = pick;
+      }
+    });
   }
 
   void _closeSearch() {
@@ -221,7 +253,9 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
             children: [
               bar,
               Expanded(
-                child: items.isEmpty
+                child: Stack(
+                  children: [
+                    items.isEmpty
                     ? SingleChildScrollView(
                         child: SizedBox(
                           width: double.infinity,
@@ -237,7 +271,7 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
                         ),
                       )
                     : ListView.builder(
-                        padding: const EdgeInsets.only(bottom: 16),
+                        padding: EdgeInsets.only(bottom: _showAdd ? 88 : 16),
                         itemCount: items.length,
                         itemBuilder: (context, index) {
                           final item = items[index];
@@ -262,6 +296,22 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
                           );
                         },
                       ),
+                    if (_showAdd)
+                      PositionedDirectional(
+                        end: 16,
+                        bottom: 16,
+                        child: FloatingActionButton(
+                          heroTag: 'edit_text_add_file',
+                          tooltip: s.t('addFiles'),
+                          backgroundColor: c.primary,
+                          foregroundColor: c.onPrimary,
+                          elevation: 4,
+                          onPressed: _addFromFiles,
+                          child: const Icon(Icons.add, size: 28),
+                        ),
+                      ),
+                  ],
+                ),
               ),
               // Merge PDF: "Continue (n)" — 56dp primary, 28dp corners, dimmed until enough are ticked
               if (widget.multiple)
@@ -365,6 +415,7 @@ Future<PdfPick?> pickOnePdf(
   String? rejectMessage,
   String? analyticsScreen,
   String? pickEvent,
+  bool addFromFiles = false,
 }) async {
   final s = S.of(context);
   final result = await Navigator.of(context).push<List<PdfPick>>(
@@ -377,6 +428,7 @@ Future<PdfPick?> pickOnePdf(
         rejectMessage: rejectMessage,
         analyticsScreen: analyticsScreen,
         pickEvent: pickEvent,
+        addFromFiles: addFromFiles,
       ),
     ),
   );

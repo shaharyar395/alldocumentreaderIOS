@@ -13,7 +13,7 @@ import 'platform_bridge.dart';
 
 /// Firebase Cloud Messaging on iOS, like the Android app's push package (1.0.75):
 /// - asks for notification permission once (the same prompt as the local reminders) and logs
-///   notification_permission_requested / _granted / _denied;
+///   permission_event;
 /// - joins the "all_users" topic so a campaign from the Firebase console reaches every install;
 /// - logs notification_received (app in front: iOS shows the banner too) and notification_opened
 ///   (tapped, also when the tap launched the app), with the Android parameters.
@@ -43,9 +43,6 @@ class PushNotifications {
       final messaging = FirebaseMessaging.instance;
       final before = await messaging.getNotificationSettings();
       final asking = before.authorizationStatus == AuthorizationStatus.notDetermined;
-      if (asking) {
-        _event('notification_permission_requested', type: 'firebase', category: 'permission', title: 'Notifications', id: 'permission', campaign: 'none', status: 'requested', action: 'requested');
-      }
       // one system prompt for both: the local reminders' request (alert + sound)
       final grantedLocal = await LocalReminders.requestPermission(track: false);
       final after = await messaging.getNotificationSettings();
@@ -56,26 +53,17 @@ class PushNotifications {
       final previous = prefs.getString('push_perm');
       final status = granted ? 'granted' : 'denied';
       if (previous != null && previous != status) {
-        _event('notification_settings_changed', type: 'firebase', category: 'permission', title: 'Notifications', id: 'permission', campaign: 'none', status: status, action: status);
+        IosAnalytics.permission(type: 'notifications', status: status, trigger: 'settings');
       }
       await prefs.setString('push_perm', status);
       if (asking && after.authorizationStatus != AuthorizationStatus.notDetermined) {
-        _event(
-          granted ? 'notification_permission_granted' : 'notification_permission_denied',
-          type: 'firebase',
-          category: 'permission',
-          title: 'Notifications',
-          id: 'permission',
-          campaign: 'none',
-          status: status,
-          action: status,
-        );
+        IosAnalytics.permission(type: 'notifications', status: status);
       }
       await _start(messaging);
       await LocalReminders.onRealOpen();
     } catch (error) {
       debugPrint('push: $error');
-      _event('notification_delivery_failed', type: 'firebase', category: 'push', title: 'Notifications', id: 'setup', campaign: 'none', status: 'failed', action: 'none');
+      IosAnalytics.appError('push', 'delivery_failed');
     }
   }
 

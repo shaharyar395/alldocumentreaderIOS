@@ -8,7 +8,6 @@ import '../../data/file_library.dart';
 import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
-import '../../services/app_analytics.dart';
 import '../../widgets/banner_slot.dart';
 import '../../widgets/chrome.dart';
 import '../../services/ios_analytics.dart';
@@ -253,8 +252,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
             drawable: ND.icSearch,
             tooltip: s.t('search'),
             onTap: () {
-              logEvent('file_list_search_tapped');
-              logEvent('${_screen}_search_tapped');
+              IosAnalytics.select('search', screen: _screen);
               setState(() => _searching = true);
             },
           ),
@@ -263,16 +261,14 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
             onTap: _refreshing
                 ? null
                 : () {
-                    logEvent('file_list_refresh_tapped');
-                    logEvent('${_screen}_refresh_tapped');
+                    IosAnalytics.select('refresh', screen: _screen);
                     _refreshButton();
                   },
           ),
           BarIconButton(
             drawable: ND.icSelect,
             onTap: () {
-              logEvent('file_list_select_tapped');
-              logEvent('${_screen}_select_tapped');
+              IosAnalytics.select('select', screen: _screen);
               if (files.isEmpty) {
                 showToast(context, s.t('noFilesFound'));
               } else {
@@ -284,8 +280,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
             drawable: ND.icFilter,
             tooltip: s.t('filterBy'),
             onTap: () {
-              logEvent('file_list_filter_tapped');
-              logEvent('${_screen}_filter_tapped');
+              IosAnalytics.select('filter', contentType: 'button', screen: _screen);
               _showFilter(context);
             },
           ),

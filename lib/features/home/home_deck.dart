@@ -14,7 +14,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
-import '../../services/app_analytics.dart';
+import '../../services/ios_analytics.dart';
 
 /// The stacked card "deck" on top of the home screen (fragment_home.xml deck, HomeFragment
 /// renderDeck / switchDeck / DeckSwipe, "Plum deck" 1.0.35+): two cards peek out under the front
@@ -90,8 +90,7 @@ class _HomeDeckState extends State<HomeDeck> with TickerProviderStateMixin {
   }
 
   Future<void> _openContinue(ReadingEntry entry, DocEntry doc) async {
-    logEvent('continue_reading_open', {'page': '${entry.page + 1}'});
-    logEvent('continue_reading_tapped');
+    IosAnalytics.select('continue_reading', contentType: 'card', screen: 'all_files');
     if (!opensInApp(doc.name)) {
       await openEntry(context, doc);
       return;
@@ -144,7 +143,7 @@ class _HomeDeckState extends State<HomeDeck> with TickerProviderStateMixin {
     final front = (cont != null && _continueOnTop)
         ? _ContinueCard(entry: cont.$1, doc: cont.$2, onTap: () => _openContinue(cont.$1, cont.$2))
         : _RecentCard(fresh: widget.fresh, onTap: () {
-            logEvent('recently_added_clicked');
+            IosAnalytics.select('recently_added', contentType: 'card', screen: 'all_files');
             widget.onRecentlyAdded();
           });
     return Column(

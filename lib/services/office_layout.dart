@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 
+import '../features/reader/text_decode.dart';
+
 enum RunAlign { start, center, end }
 
 class OfficeRun {
@@ -231,13 +233,143 @@ class OfficeLayout {
 }
 
 OfficeLayout? readOfficeLayout(Uint8List bytes, {required bool slides}) {
+  if (!slides && bytes.length > 5 && bytes[0] == 0x7B && bytes[1] == 0x5C && bytes[2] == 0x72 && bytes[3] == 0x74 && bytes[4] == 0x66) {
+    final lines = rtfToText(latin1.decode(bytes, allowInvalid: true)).split(RegExp(r'\r?\n'));
+    if (lines.any((line) => line.trim().isNotEmpty)) return _linesAsWord(lines);
+  }
   try {
     final archive = ZipDecoder().decodeBytes(bytes);
-    if (slides) return _slides(archive);
-    return _word(archive);
+    if (slides) {
+      if (_zipFile(archive, 'ppt/presentation.xml') != null) {
+        final layout = _slides(archive);
+        if (layout.slides.isNotEmpty) return layout;
+      }
+      final odp = _openDocument(archive, slides: true);
+      if (odp != null) return odp;
+    } else if (_zipFile(archive, 'word/document.xml') != null) {
+      return _word(archive);
+    } else {
+      final odt = _openDocument(archive, slides: false);
+      if (odt != null) return odt;
+    }
   } catch (_) {
-    return null;
+    // not a zip: old binary .doc / .ppt below
   }
+  final lines = legacyOfficeLines(bytes);
+  if (lines.isEmpty) return null;
+  return slides ? _linesAsSlides(lines) : _linesAsWord(lines);
+}
+
+/// Readable text from a binary Office file (.doc / .ppt). Empty when it is not one.
+List<String> legacyOfficeLines(Uint8List bytes) {
+  if (bytes.length < 8 || bytes[0] != 0xD0 || bytes[1] != 0xCF || bytes[2] != 0x11 || bytes[3] != 0xE0) return const [];
+  final found = <String>[];
+  void scan(int start) {
+    final buf = StringBuffer();
+    void flush() {
+      final text = buf.toString().trim();
+      buf.clear();
+      if (text.length >= 2 && RegExp(r'[A-Za-z\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFF]').hasMatch(text)) found.add(text);
+    }
+
+    for (var i = start; i + 1 < bytes.length; i += 2) {
+      final c = bytes[i] | (bytes[i + 1] << 8);
+      if (c == 0x0A || c == 0x0D || c == 0x0B) {
+        flush();
+        continue;
+      }
+      if (c >= 0x20 && c < 0xD800) {
+        buf.writeCharCode(c);
+        if (buf.length > 400) flush();
+      } else {
+        flush();
+      }
+    }
+    flush();
+  }
+
+  scan(0);
+  if (found.length < 2) {
+    found.clear();
+    scan(1);
+  }
+  final out = <String>[];
+  for (final line in found) {
+    if (out.isEmpty || out.last != line) out.add(line);
+  }
+  return out;
+}
+
+OfficeLayout _linesAsWord(List<String> lines) {
+  return OfficeLayout.word([
+    for (final line in lines)
+      if (line.trim().isNotEmpty) OfficeParagraph([OfficeRun(line.trim(), size: 12)], spaceAfter: 6),
+  ]);
+}
+
+OfficeLayout _linesAsSlides(List<String> lines) {
+  final slides = <OfficeSlide>[];
+  for (var i = 0; i < lines.length; i += 8) {
+    final end = i + 8 > lines.length ? lines.length : i + 8;
+    slides.add(
+      OfficeSlide(
+        boxes: [
+          OfficeBox(
+            left: 0.06,
+            top: 0.08,
+            width: 0.88,
+            height: 0.84,
+            paragraphs: [
+              for (final line in lines.sublist(i, end)) OfficeParagraph([OfficeRun(line, size: 20)], spaceAfter: 10),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+  return OfficeLayout.slides(slides.isEmpty ? [OfficeSlide(boxes: const [])] : slides);
+}
+
+/// OpenDocument text (.odt) or presentation (.odp).
+OfficeLayout? _openDocument(Archive archive, {required bool slides}) {
+  final xml = _xml(archive, 'content.xml');
+  if (xml == null) return null;
+  if (slides) {
+    final pages = xml.descendants.whereType<XmlElement>().where((e) => e.name.local == 'page');
+    final built = <OfficeSlide>[];
+    for (final page in pages) {
+      final lines = page.descendants
+          .whereType<XmlElement>()
+          .where((e) => e.name.local == 'p')
+          .map((e) => e.innerText.trim())
+          .where((text) => text.isNotEmpty)
+          .toList();
+      if (lines.isEmpty) continue;
+      built.add(
+        OfficeSlide(
+          boxes: [
+            OfficeBox(
+              left: 0.06,
+              top: 0.08,
+              width: 0.88,
+              height: 0.84,
+              paragraphs: [for (final line in lines) OfficeParagraph([OfficeRun(line, size: 20)], spaceAfter: 10)],
+            ),
+          ],
+        ),
+      );
+    }
+    if (built.isEmpty) return null;
+    return OfficeLayout.slides(built);
+  }
+  final lines = xml.descendants
+      .whereType<XmlElement>()
+      .where((e) => e.name.local == 'p')
+      .map((e) => e.innerText.trim())
+      .where((text) => text.isNotEmpty)
+      .toList();
+  if (lines.isEmpty) return null;
+  return _linesAsWord(lines);
 }
 
 String utf8Of(List<int> bytes) => utf8.decode(bytes, allowMalformed: true);
@@ -292,8 +424,31 @@ int? _srgb(XmlElement? node) {
   return int.tryParse(raw, radix: 16);
 }
 
+String _zipKey(String name) => name.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '').toLowerCase();
+
+ArchiveFile? _zipFile(Archive archive, String name) {
+  final want = _zipKey(name);
+  for (final file in archive.files) {
+    if (_zipKey(file.name) == want) return file;
+  }
+  return null;
+}
+
+/// Relationship id on a slide entry (`r:id`), not the numeric `id`.
+String? _relId(XmlElement node) {
+  String? plain;
+  for (final attr in node.attributes) {
+    if (attr.name.local != 'id') continue;
+    if (attr.value.startsWith('rId')) return attr.value;
+    final prefix = attr.name.prefix;
+    if (prefix != null && prefix.isNotEmpty) return attr.value;
+    plain ??= attr.value;
+  }
+  return plain;
+}
+
 XmlDocument? _xml(Archive archive, String name) {
-  final file = archive.findFile(name);
+  final file = _zipFile(archive, name);
   if (file == null) return null;
   try {
     return XmlDocument.parse(utf8Of(file.content as List<int>));
@@ -1181,16 +1336,16 @@ OfficeLayout _slides(Archive archive) {
     slideHeight = double.tryParse(size?.getAttribute('cy') ?? '') ?? slideHeight;
     final rels = _rels(archive, 'ppt/_rels/presentation.xml.rels');
     for (final id in presentation.descendants.whereType<XmlElement>().where((e) => e.name.local == 'sldId')) {
-      final rid = _attr(id, 'id');
+      final rid = _relId(id);
       final target = rid == null ? null : rels[rid];
       if (target != null) order.add(_resolve('ppt', target));
     }
   }
-  if (order.isEmpty || order.any((name) => archive.findFile(name) == null)) {
+  if (order.isEmpty || order.any((name) => _zipFile(archive, name) == null)) {
     int number(String name) => int.tryParse(RegExp(r'(\d+)\.xml$').firstMatch(name)?.group(1) ?? '') ?? 0;
     order = archive.files
-        .map((file) => file.name)
-        .where((name) => name.startsWith('ppt/slides/slide') && name.endsWith('.xml'))
+        .map((file) => _zipKey(file.name))
+        .where((name) => RegExp(r'(^|/)ppt/slides/slide\d+\.xml$').hasMatch(name))
         .toList()
       ..sort((a, b) => number(a).compareTo(number(b)));
   }

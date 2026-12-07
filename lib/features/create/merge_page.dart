@@ -106,7 +106,7 @@ class _MergePageState extends State<MergePage> {
 
   Future<void> _merge() async {
     if (_busy || _files.length < 2) return;
-    IosAnalytics.log('merge_pdf_merge_tapped', {'screen': 'merge_pdf', 'count': '${_files.length}'});
+    IosAnalytics.featureStep('merge_pdf', step: 2, name: 'processing_started');
     setState(() => _busy = true);
     final s = S.of(context);
     final scope = AppScope.of(context);
@@ -120,8 +120,7 @@ class _MergePageState extends State<MergePage> {
       pill.dismiss();
       if (!mounted) return;
       if (entry == null) throw StateError('save');
-      IosAnalytics.log('pdfs_merged', {'screen': 'merge_pdf', 'count': '${_files.length}'});
-      IosAnalytics.log('pdf_saved', {'screen': 'merge_pdf'});
+      IosAnalytics.featureComplete('merge_pdf', status: 'success', itemCount: _files.length);
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(

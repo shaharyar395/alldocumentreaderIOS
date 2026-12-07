@@ -668,7 +668,7 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
       await openManageSubscriptions(context);
       return;
     }
-    IosAnalytics.log('premium_continue_tapped', {'screen': 'premium', 'plan': _yearly ? 'yearly' : 'monthly'});
+    IosAnalytics.select(_yearly ? 'pro_yearly' : 'pro_monthly', contentType: 'button', selectionValue: _yearly ? 'yearly' : 'monthly', screen: 'premium', feature: 'premium');
     setState(() => _busy = true);
     final ok = await buyPremium(context, yearly: _yearly, screen: 'premium');
     if (!mounted) return;
@@ -683,10 +683,16 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
 
   Future<void> _restore() async {
     final s = S.of(context);
-    IosAnalytics.log('restore_tap', {'screen': 'premium'});
+    IosAnalytics.select('restore', screen: 'premium', feature: 'premium');
     setState(() => _busy = true);
-    final outcome = await AppScope.of(context).billing.restoreOutcome();
-    IosAnalytics.restoreResult('premium', restored: outcome == RestoreOutcome.restored, reason: outcome.name);
+    final scope = AppScope.of(context);
+    final outcome = await scope.billing.restoreOutcome();
+    IosAnalytics.restoreResult(
+      'premium',
+      restored: outcome == RestoreOutcome.restored,
+      reason: outcome.name,
+      plan: scope.settings.subscriptionPlan,
+    );
     if (!mounted) return;
     setState(() => _busy = false);
     if (outcome == RestoreOutcome.restored) {

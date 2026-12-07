@@ -10,7 +10,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
-import '../../services/app_analytics.dart';
+import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../../widgets/explore_sheet.dart';
@@ -72,8 +72,7 @@ class _SettingsTabState extends State<SettingsTab> {
     final scope = AppScope.of(context);
     final settings = scope.settings;
     void tap(String item, VoidCallback action) {
-      logEvent('settings_tap', {'item': item});
-      logEvent(_settingsEvent(item));
+      IosAnalytics.select('settings_$item', screen: 'settings', feature: 'settings');
       action();
     }
 
@@ -173,7 +172,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       iconPadding: 13,
                       tooltip: s.t('getPremium'),
                       onTap: () {
-                        logEvent('settings_premium_tapped');
+                        IosAnalytics.select('premium', screen: 'settings', feature: 'premium');
                         _push(const PremiumPage());
                       },
                     ),
@@ -181,7 +180,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       icon: ND.icSearch,
                       tooltip: s.t('searchHint'),
                       onTap: () {
-                        logEvent('settings_search_tapped');
+                        IosAnalytics.select('search', screen: 'settings');
                         _push(const SearchPage());
                       },
                     ),
@@ -198,7 +197,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       order: order++,
                       child: _PremiumBanner(
                         onTap: () {
-                          logEvent('settings_remove_ads_tapped');
+                          IosAnalytics.select('remove_ads', screen: 'settings', feature: 'premium');
                           _push(const PremiumPage());
                         },
                       ),
@@ -264,7 +263,7 @@ class _SettingsTabState extends State<SettingsTab> {
       selected: modes.indexOf(settings.scanCrop),
     );
     if (picked == null) return;
-    logEvent(const ['settings_scan_ask_every_time', 'settings_scan_auto_crop', 'settings_scan_no_crop'][picked]);
+    IosAnalytics.select('scan_preference', contentType: 'toggle', selectionValue: const ['ask_every_time', 'auto_crop', 'no_crop'][picked], screen: 'settings');
     await settings.setScanCrop(modes[picked]);
   }
 
@@ -279,7 +278,7 @@ class _SettingsTabState extends State<SettingsTab> {
       selected: modes.indexOf(settings.themeMode),
     );
     if (picked == null) return;
-    logEvent(const ['settings_theme_system', 'settings_theme_light', 'settings_theme_dark'][picked]);
+    IosAnalytics.select('theme', contentType: 'toggle', selectionValue: const ['system', 'light', 'dark'][picked], screen: 'settings');
     if (modes[picked] == settings.themeMode) return;
     await settings.setTheme(modes[picked]);
   }
@@ -630,13 +629,3 @@ class _SettingsRow extends StatelessWidget {
     );
   }
 }
-
-/// The Android row name → its "settings_…_tapped" event (SettingsFragment.row).
-String _settingsEvent(String item) => switch (item) {
-      'feedback_or_suggestion' => 'settings_feedback_tapped',
-      'explore_more_apps' => 'settings_explore_apps_tapped',
-      'terms_of_use' => 'settings_terms_tapped',
-      'privacy_policy' => 'settings_privacy_tapped',
-      'manage_subscriptions' => 'settings_subscriptions_tapped',
-      _ => 'settings_${item}_tapped',
-    };

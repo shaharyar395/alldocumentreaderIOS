@@ -29,7 +29,10 @@ class _LanguagePageState extends State<LanguagePage> {
   @override
   void initState() {
     super.initState();
-    IosAnalytics.activate('language');
+    IosAnalytics.activate('language', {'entry_method': widget.firstLaunch ? 'cold_start' : 'settings'});
+    if (widget.firstLaunch) {
+      IosAnalytics.tutorialBegin();
+    }
     if (widget.firstLaunch) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _askNotifications());
     }
@@ -66,7 +69,10 @@ class _LanguagePageState extends State<LanguagePage> {
   }
 
   Future<void> _apply() async {
-    IosAnalytics.log('language_done_tapped', {'screen': 'language', 'language': _selected ?? 'system'});
+    IosAnalytics.select('language_done', selectionValue: _selected ?? 'system', screen: 'language');
+    if (widget.firstLaunch) {
+      IosAnalytics.onboardingStep(step: 1, name: 'language_select', action: 'next_clicked');
+    }
     final settings = AppScope.of(context).settings;
     final tag = _selected ?? '';
     await settings.setLanguage(tag.isEmpty ? settings.languageTag : tag, system: tag.isEmpty);
@@ -135,7 +141,7 @@ class _LanguagePageState extends State<LanguagePage> {
                       name: s.t('languageDefault'),
                       selected: selected.isEmpty,
                       onTap: () {
-                        IosAnalytics.log('language_selected', {'item': 'system', 'screen': 'language'});
+                        IosAnalytics.select('language_system', contentType: 'chip', selectionValue: 'system', screen: 'language');
                         setState(() => _selected = '');
                       },
                     );
@@ -145,7 +151,7 @@ class _LanguagePageState extends State<LanguagePage> {
                     name: lang.nativeName,
                     selected: selected == lang.tag,
                     onTap: () {
-                      IosAnalytics.log('language_selected', {'item': lang.tag, 'screen': 'language'});
+                      IosAnalytics.select('language_${lang.tag}', contentType: 'chip', selectionValue: lang.tag, screen: 'language');
                       setState(() => _selected = lang.tag);
                     },
                   );
@@ -155,7 +161,7 @@ class _LanguagePageState extends State<LanguagePage> {
             // AdBar on the page colour (the nav bar area too)
             ColoredBox(
               color: c.bgScreen,
-              child: const SafeArea(top: false, child: BannerSlot(unit: 2, testAd: true)),
+              child: const SafeArea(top: false, child: BannerSlot(reserveSpace: true)),
             ),
           ],
         ),

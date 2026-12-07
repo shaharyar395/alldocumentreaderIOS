@@ -182,7 +182,7 @@ class _SuccessPageState extends State<SuccessPage> with SingleTickerProviderStat
 
   Future<void> _afterTool(String action, Future<void> Function() tool) async {
     final key = widget.featureKey ?? 'conversion';
-    IosAnalytics.log('${key}_result_${action}_tapped');
+    IosAnalytics.select(action, screen: key, feature: key);
     await tool();
     if (!mounted) return;
     setState(_refreshEntry);

@@ -202,6 +202,29 @@ class FileLibrary extends ChangeNotifier {
     return normalized;
   }
 
+  /// One iOS document can be reported as two paths (`/var` and `/private/var`). Those are the
+  /// same file. A resolved bookmark URL that points at a new temporary path is not used here,
+  /// because that path changes on the next launch.
+  String _fileIdentity(String ref) {
+    if (!Platform.isIOS || ref.startsWith('/ph/')) return ref;
+    final absolute = p.isAbsolute(ref) ? ref : (root.isEmpty ? ref : p.join(root, ref));
+    var path = p.normalize(absolute);
+    try {
+      final resolved = p.normalize(File(absolute).resolveSymbolicLinksSync());
+      final plain = _stripPrivateVar(path);
+      if (_stripPrivateVar(resolved) == plain) path = resolved;
+    } catch (_) {
+      // the path is used as given
+    }
+    return _stripPrivateVar(path);
+  }
+
+  static String _stripPrivateVar(String path) {
+    const prefix = '/private/var/';
+    if (path.startsWith(prefix)) return '/var/${path.substring(prefix.length)}';
+    return path;
+  }
+
   static String _newId(String name) => '${DateTime.now().microsecondsSinceEpoch}_${_idCounter++}_$name';
 
   // ------------------------------------------------------------------ loading / saving
@@ -401,9 +424,11 @@ class FileLibrary extends ChangeNotifier {
     final snapshot = entries;
     final next = <DocEntry>[];
     final refs = <String>{};
+    final seenFiles = <String>{};
+    bool claim(String ref) => refs.add(ref) && seenFiles.add(_fileIdentity(ref));
     for (final e in snapshot) {
       if (Platform.isIOS && e.relativePath.startsWith('/ph/')) {
-        if (refs.add(e.relativePath)) next.add(e);
+        if (claim(e.relativePath)) next.add(e);
         continue;
       }
       FileStat stat;
@@ -414,12 +439,12 @@ class FileLibrary extends ChangeNotifier {
       }
       if (stat.type != FileSystemEntityType.file) {
         // iCloud Drive evicted the file (only its ".Name.ext.icloud" placeholder is there): it stays
-        if (Platform.isIOS && !e.inBin && await File(icloudPlaceholderPath(e.fullPath)).exists() && refs.add(e.relativePath)) {
+        if (Platform.isIOS && !e.inBin && await File(icloudPlaceholderPath(e.fullPath)).exists() && claim(e.relativePath)) {
           next.add(e);
         }
         continue; // deleted or moved by another app
       }
-      if (!refs.add(e.relativePath)) continue;
+      if (!claim(e.relativePath)) continue;
       if (e.inBin) {
         final deleted = e.deletedAt ?? stat.modified;
         if (now.difference(deleted) >= _newMaxAge) {
@@ -447,7 +472,7 @@ class FileLibrary extends ChangeNotifier {
           final name = p.basename(entity.path);
           if (name.startsWith('.') || kindForName(name) == DocKind.other) continue;
           final ref = _ref(entity.path);
-          if (refs.contains(ref)) continue;
+          if (!claim(ref)) continue;
           final stat = await entity.stat();
           if (folder == 'recycle') {
             if (now.difference(stat.modified) >= _newMaxAge) {
@@ -458,7 +483,6 @@ class FileLibrary extends ChangeNotifier {
           } else {
             next.add(_entryFor(ref, name, stat.size, stat.modified));
           }
-          refs.add(ref);
         }
       } catch (error) {
         debugPrint('library folder $folder: $error');
@@ -639,13 +663,38 @@ class FileLibrary extends ChangeNotifier {
     }
   }
 
+  /// A row already in the list. A path the latest scan found again is rebuilt from that scan.
+  /// On iOS a path that no longer exists is not kept, so a bookmark that moved to a new URL
+  /// does not leave the old row behind.
+  bool _keepExisting(
+    DocEntry e, {
+    required Map<String, DeviceFile> found,
+    required Set<String> foundIds,
+    required bool dropDeviceFiles,
+  }) {
+    if (found.containsKey(e.relativePath)) return false;
+    if (Platform.isIOS && !e.inBin && foundIds.contains(_fileIdentity(e.relativePath))) return false;
+    if (dropDeviceFiles && _isOtherAppsFile(e)) return false;
+    if (!Platform.isIOS || e.inBin || found.isEmpty) return true;
+    if (!p.isAbsolute(e.relativePath) || e.relativePath.startsWith('/ph/')) return true;
+    if (File(e.fullPath).existsSync()) return true;
+    return File(icloudPlaceholderPath(e.fullPath)).existsSync();
+  }
+
   Future<void> _merge(Map<String, DeviceFile> found, {required bool fullScan, bool dropDeviceFiles = false}) async {
+    if (Platform.isIOS) found = _collapseSameFiles(found);
     final now = DateTime.now().millisecondsSinceEpoch;
     final snapshot = entries;
     final byRef = {for (final e in snapshot) e.relativePath: e};
+    final byIdentity = <String, DocEntry>{};
+    for (final e in snapshot) {
+      if (e.inBin) continue;
+      byIdentity.putIfAbsent(_fileIdentity(e.relativePath), () => e);
+    }
+    final foundIds = {for (final key in found.keys) _fileIdentity(key)};
     final next = <DocEntry>[
       for (final e in snapshot)
-        if (!found.containsKey(e.relativePath) && !(dropDeviceFiles && _isOtherAppsFile(e))) e,
+        if (_keepExisting(e, found: found, foundIds: foundIds, dropDeviceFiles: dropDeviceFiles)) e,
     ];
     for (final item in found.entries) {
       if (_gone.contains(item.key)) continue;
@@ -654,14 +703,16 @@ class FileLibrary extends ChangeNotifier {
       // iOS cannot always erase a photo or a file in a granted folder. The list still drops it,
       // and the next scan must not put that same file back.
       if (Platform.isIOS && _dismissed.contains(item.key)) continue;
+      if (Platform.isIOS && _dismissed.contains(_fileIdentity(item.key))) continue;
       if (Platform.isIOS && _dismissed.contains('${name.toLowerCase()}|${file.size}')) continue;
       final modified = DateTime.fromMillisecondsSinceEpoch(file.modified);
-      final previous = byRef[item.key];
+      final previous = byRef[item.key] ?? (Platform.isIOS ? byIdentity[_fileIdentity(item.key)] : null);
       if (previous != null && previous.inBin) continue;
+      if (previous != null && previous.relativePath != item.key) _moveRef(previous.relativePath, item.key);
       next.add(
         previous == null
             ? _entryFor(item.key, name, file.size, modified)
-            : previous.copyWith(name: name, bytes: file.size, modified: modified, kind: kindForName(name)),
+            : previous.copyWith(relativePath: item.key, name: name, bytes: file.size, modified: modified, kind: kindForName(name)),
       );
     }
 
@@ -688,7 +739,7 @@ class FileLibrary extends ChangeNotifier {
       }
     }
 
-    if (Platform.isAndroid && fullScan) await _dropLegacyTwins(next, found);
+    if (fullScan && (Platform.isAndroid || Platform.isIOS)) await _dropLegacyTwins(next, found);
     entries = [for (final e in _reconcile(snapshot, next)) _decorate(e)];
   }
 
@@ -701,6 +752,17 @@ class FileLibrary extends ChangeNotifier {
     if (_outputBase.isNotEmpty && p.isWithin(p.normalize(_outputBase), path)) return false;
     if (root.isNotEmpty && p.isWithin(p.normalize(root), path)) return false;
     return true;
+  }
+
+  /// The same document reached the scan through two paths. Keep the first one.
+  Map<String, DeviceFile> _collapseSameFiles(Map<String, DeviceFile> found) {
+    final out = <String, DeviceFile>{};
+    final seen = <String>{};
+    for (final item in found.entries) {
+      if (!seen.add(_fileIdentity(item.value.path))) continue;
+      out[item.key] = item.value;
+    }
+    return out;
   }
 
   /// Older versions copied scanned files into library/import. Now that the real files are
@@ -716,6 +778,10 @@ class FileLibrary extends ChangeNotifier {
       if (e.inBin || p.isAbsolute(e.relativePath) || p.split(e.relativePath).first != 'import') continue;
       final twin = twins['${e.name.toLowerCase()}|${e.bytes}'];
       if (twin == null) continue;
+      final original = found[twin];
+      if (original == null) continue;
+      // The import copy is the file that can be opened when the picked file cannot.
+      if (Platform.isIOS && !File(original.path).existsSync()) continue;
       final mark = _bookmarks.remove(e.relativePath);
       if (mark != null) _bookmarks.putIfAbsent(twin, () => mark);
       final hasTwin = _recent.any((s) => s.ref == twin);
@@ -885,9 +951,11 @@ class FileLibrary extends ChangeNotifier {
     final ref = _ref(absolutePath);
     final name = p.basename(absolutePath);
     final now = DateTime.now();
-    final previous = entries.where((e) => e.relativePath == ref && !e.inBin).firstOrNull;
+    final identity = _fileIdentity(absolutePath);
+    final previous = entries.where((e) => !e.inBin && (e.relativePath == ref || (Platform.isIOS && _fileIdentity(e.relativePath) == identity))).firstOrNull;
+    if (previous != null && previous.relativePath != ref) _moveRef(previous.relativePath, ref);
     final base = (previous ?? _entryFor(ref, name, stat.size, stat.modified))
-        .copyWith(name: name, bytes: stat.size, modified: stat.modified, kind: kindForName(name), openedAt: now);
+        .copyWith(relativePath: ref, name: name, bytes: stat.size, modified: stat.modified, kind: kindForName(name), openedAt: now);
     _known?.add(ref);
     _dismissed.remove(ref);
     _dismissed.remove('${name.toLowerCase()}|${stat.size}');
@@ -899,7 +967,10 @@ class FileLibrary extends ChangeNotifier {
     }
     _gone.remove(ref);
     final entry = _decorate(base);
-    entries = [...entries.where((e) => e.id != entry.id && !(e.relativePath == ref && !e.inBin)), entry];
+    entries = [
+      ...entries.where((e) => e.id != entry.id && e.id != previous?.id && !(e.relativePath == ref && !e.inBin) && !(Platform.isIOS && !e.inBin && _fileIdentity(e.relativePath) == identity)),
+      entry,
+    ];
     await _persist();
     notifyListeners();
     unawaited(PlatformBridge.scanPaths([absolutePath]));

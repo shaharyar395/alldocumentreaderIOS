@@ -1,4 +1,6 @@
 import Flutter
+import GoogleMobileAds
+import google_mobile_ads
 import FirebaseCore
 import FirebaseInAppMessaging
 import FirebaseMessaging
@@ -23,8 +25,9 @@ import WidgetKit
     UserDefaults.standard.set(true, forKey: "/google/measurement/debug_mode")
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
-    FiamGate.shared.install()
     let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    // After Firebase and the scene exist, so the message renderer can be kept and shown.
+    FiamGate.shared.install()
     UIApplication.shared.registerForRemoteNotifications()
     return launched
   }
@@ -50,6 +53,11 @@ import WidgetKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    FLTGoogleMobileAdsPlugin.registerNativeAdFactory(
+      engineBridge.pluginRegistry,
+      factoryId: "resultNative",
+      nativeAdFactory: ResultNativeFactory()
+    )
     let messenger = engineBridge.applicationRegistrar.messenger()
     let channel = FlutterMethodChannel(
       name: "com.theoccess.alldocreader/platform",
@@ -1881,10 +1889,13 @@ private final class ApnsWait {
   private var failure: String?
   private var pending: FlutterResult?
   private var generation = 0
+  private var observing = false
+  private var attempts = 0
 
   func register(_ result: @escaping FlutterResult) {
     if let token {
-      apply(token)
+      attempts = 0
+      scheduleWrite()
       result(["ok": true])
       return
     }
@@ -1906,7 +1917,8 @@ private final class ApnsWait {
   func didRegister(_ deviceToken: Data) {
     token = deviceToken
     failure = nil
-    apply(deviceToken)
+    attempts = 0
+    scheduleWrite()
     NSLog("FCM_APNS: registered")
     guard let pending else { return }
     self.pending = nil
@@ -1922,9 +1934,32 @@ private final class ApnsWait {
     pending(["ok": false, "error": text])
   }
 
-  private func apply(_ deviceToken: Data) {
-    guard FirebaseApp.app() != nil else { return }
-    Messaging.messaging().setAPNSToken(deviceToken, type: .sandbox)
+  /// Apple's token often arrives before Firebase is configured. Hold it and hand it to FCM once
+  /// Firebase exists. The entitlements use the development APNs environment, including Release;
+  /// marking that token as production makes Firebase refuse it.
+  private func scheduleWrite() {
+    guard let token else { return }
+    if FirebaseApp.app() != nil {
+      Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      DispatchQueue.main.async { [weak self] in
+        guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
+        Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      }
+      return
+    }
+    if !observing {
+      observing = true
+      NotificationCenter.default.addObserver(self, selector: #selector(firebaseReady), name: Notification.Name("FIRAppReadyToConfigureSDKNotification"), object: nil)
+    }
+    attempts += 1
+    if attempts > 40 { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+      self?.scheduleWrite()
+    }
+  }
+
+  @objc private func firebaseReady() {
+    scheduleWrite()
   }
 }
 
@@ -1945,36 +1980,50 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(claimFromNotification), name: UIApplication.willResignActiveNotification, object: nil)
     center.addObserver(self, selector: #selector(claimFromNotification), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(claimFromNotification), name: UIScene.didActivateNotification, object: nil)
+    // Firebase installs its own renderer when the app is configured. Take the gate back after that,
+    // or a message is fetched and then never drawn.
+    center.addObserver(self, selector: #selector(firebaseReady), name: Notification.Name("FIRAppReadyToConfigureSDKNotification"), object: nil)
   }
 
   @objc private func claimFromNotification() {
     claim()
   }
 
+  @objc private func firebaseReady() {
+    DispatchQueue.main.async { [weak self] in self?.claim() }
+  }
+
   func setBlocked(_ value: Bool) {
     blocked = value
     claim()
+    if !value {
+      liftMessageWindows()
+    }
   }
 
   private func claim() {
     let fiam = InAppMessaging.inAppMessaging()
-    if stock == nil, let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
+    if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent
     }
-    fiam.messageDisplayComponent = self
+    if (fiam.messageDisplayComponent as AnyObject?) !== self {
+      fiam.messageDisplayComponent = self
+    }
     if !blocked {
       flush()
     }
   }
 
   func displayMessage(_ messageForDisplay: InAppMessagingDisplayMessage, displayDelegate: InAppMessagingDisplayDelegate) {
-    if blocked {
+    if blocked || stock == nil {
       if waitingMessage == nil {
         waitingMessage = messageForDisplay
         waitingDelegate = displayDelegate
       } else {
         displayDelegate.messageDismissed?(messageForDisplay, dismissType: .unspecified)
       }
+      if stock == nil { claim() }
       return
     }
     present(messageForDisplay, displayDelegate)
@@ -1988,14 +2037,32 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
   }
 
   private func present(_ message: InAppMessagingDisplayMessage, _ delegate: InAppMessagingDisplayDelegate) {
+    guard let stock else {
+      waitingMessage = message
+      waitingDelegate = delegate
+      return
+    }
     let gate = FiamActionGate(inner: delegate) { [weak self] in
       self?.liveGate = nil
     }
     liveGate = gate
-    if let stock {
-      stock.displayMessage(message, displayDelegate: gate)
-    } else {
-      delegate.messageDismissed?(message, dismissType: .unspecified)
+    stock.displayMessage(message, displayDelegate: gate)
+    // The renderer adds its window at the same level as Flutter, so it stays behind the app.
+    DispatchQueue.main.async { [weak self] in self?.liftMessageWindows() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.liftMessageWindows() }
+  }
+
+  /// Firebase draws the card in its own window. Raise that window above the Flutter view.
+  private func liftMessageWindows() {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    for scene in scenes {
+      for window in scene.windows {
+        let windowName = String(describing: type(of: window))
+        let rootName = window.rootViewController.map { String(describing: type(of: $0)) } ?? ""
+        guard windowName.contains("FIRIAM") || rootName.contains("FIRIAM") else { continue }
+        window.windowLevel = .alert
+        window.isHidden = false
+      }
     }
   }
 }
@@ -2031,5 +2098,103 @@ final class FiamActionGate: NSObject, InAppMessagingDisplayDelegate {
   func displayError(for inAppMessage: InAppMessagingDisplayMessage, error: Error) {
     inner.displayError?(for: inAppMessage, error: error)
     finished()
+  }
+}
+
+/// Advanced native ad for the file conversion result. Same pieces as the Android result:
+/// Ad label, media, icon, headline, body, and the action button. Hidden by Flutter when it does not load.
+final class ResultNativeFactory: NSObject, FLTNativeAdFactory {
+  func createNativeAd(_ nativeAd: NativeAd, customOptions: [AnyHashable: Any]? = nil) -> NativeAdView? {
+    let dark = (customOptions?["dark"] as? NSNumber)?.boolValue ?? (customOptions?["dark"] as? Bool ?? false)
+    let view = ResultNativeLayout(dark: dark)
+    view.bind(nativeAd)
+    return view
+  }
+}
+
+final class ResultNativeLayout: NativeAdView {
+  private let badge = UILabel()
+  private let media = MediaView()
+  private let iconImage = UIImageView()
+  private let headlineLabel = UILabel()
+  private let bodyLabel = UILabel()
+  private let actionButton = UIButton(type: .system)
+
+  init(dark: Bool) {
+    super.init(frame: .zero)
+    let card = dark ? UIColor(red: 0.086, green: 0.125, blue: 0.125, alpha: 1) : UIColor.white
+    let ink = dark ? UIColor(red: 0.886, green: 0.910, blue: 0.941, alpha: 1) : UIColor(red: 0.122, green: 0.161, blue: 0.200, alpha: 1)
+    let muted = dark ? UIColor(red: 0.580, green: 0.639, blue: 0.722, alpha: 1) : UIColor(red: 0.392, green: 0.455, blue: 0.545, alpha: 1)
+    backgroundColor = card
+    layer.cornerRadius = 12
+    clipsToBounds = true
+
+    badge.text = "Ad"
+    badge.font = .systemFont(ofSize: 10, weight: .medium)
+    badge.textColor = .white
+    badge.backgroundColor = UIColor(white: 0.15, alpha: 1)
+    badge.textAlignment = .center
+    badge.layer.cornerRadius = 3
+    badge.clipsToBounds = true
+
+    media.contentMode = .scaleAspectFill
+    media.clipsToBounds = true
+
+    iconImage.contentMode = .scaleAspectFit
+    iconImage.layer.cornerRadius = 6
+    iconImage.clipsToBounds = true
+
+    headlineLabel.font = .systemFont(ofSize: 14, weight: .medium)
+    headlineLabel.textColor = ink
+    headlineLabel.numberOfLines = 1
+
+    bodyLabel.font = .systemFont(ofSize: 12)
+    bodyLabel.textColor = muted
+    bodyLabel.numberOfLines = 2
+
+    actionButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+    actionButton.setTitleColor(UIColor(red: 0.059, green: 0.463, blue: 0.431, alpha: 1), for: .normal)
+    actionButton.backgroundColor = UIColor(red: 1, green: 0.94, blue: 0.90, alpha: 1)
+    actionButton.layer.cornerRadius = 8
+    actionButton.isUserInteractionEnabled = false
+
+    for item in [badge, media, iconImage, headlineLabel, bodyLabel, actionButton] {
+      item.translatesAutoresizingMaskIntoConstraints = true
+      addSubview(item)
+    }
+    mediaView = media
+    iconView = iconImage
+    headlineView = headlineLabel
+    bodyView = bodyLabel
+    callToActionView = actionButton
+  }
+
+  required init?(coder: NSCoder) {
+    return nil
+  }
+
+  func bind(_ nativeAd: NativeAd) {
+    headlineLabel.text = nativeAd.headline
+    bodyLabel.text = nativeAd.body
+    bodyLabel.isHidden = nativeAd.body == nil
+    iconImage.image = nativeAd.icon?.image
+    iconImage.isHidden = nativeAd.icon == nil
+    let action = nativeAd.callToAction
+    actionButton.setTitle(action, for: .normal)
+    actionButton.isHidden = action == nil
+    self.nativeAd = nativeAd
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let width = bounds.width
+    badge.frame = CGRect(x: 12, y: 12, width: 28, height: 16)
+    media.frame = CGRect(x: 12, y: 36, width: max(0, width - 24), height: 140)
+    let rowY: CGFloat = 186
+    iconImage.frame = CGRect(x: 12, y: rowY, width: 40, height: 40)
+    let textX: CGFloat = iconImage.isHidden ? 12 : 62
+    headlineLabel.frame = CGRect(x: textX, y: rowY, width: max(0, width - textX - 12), height: 18)
+    bodyLabel.frame = CGRect(x: textX, y: rowY + 20, width: max(0, width - textX - 12), height: 32)
+    actionButton.frame = CGRect(x: 12, y: 236, width: max(0, width - 24), height: 40)
   }
 }

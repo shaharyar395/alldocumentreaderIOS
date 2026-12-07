@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+
+import 'office_layout.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -94,7 +96,9 @@ Future<Uint8List> _convertFile(String path, SendPort port, _BundledFonts? bundle
   } else if (lower.endsWith('.txt') || lower.endsWith('.text') || lower.endsWith('.log') || lower.endsWith('.md')) {
     job = _TextJob(_decodeText(bytes));
   } else {
-    throw const FormatException('binary office');
+    final lines = legacyOfficeLines(bytes);
+    if (lines.isEmpty) throw const FormatException('binary office');
+    job = _TextJob(lines.join('\n'));
   }
   job.parse((value) => progress(0.05 + value * 0.35));
   progress(0.4);
@@ -496,6 +500,19 @@ String? _att(XmlElement? node, String local) {
     if (attribute.name.local == local) return attribute.value;
   }
   return null;
+}
+
+/// `r:id` on a slide list entry, not the numeric `id` that sits beside it.
+String? _relId(XmlElement node) {
+  String? plain;
+  for (final attribute in node.attributes) {
+    if (attribute.name.local != 'id') continue;
+    if (attribute.value.startsWith('rId')) return attribute.value;
+    final prefix = attribute.name.prefix;
+    if (prefix != null && prefix.isNotEmpty) return attribute.value;
+    plain ??= attribute.value;
+  }
+  return plain;
 }
 
 double? _attNum(XmlElement? node, String local) => double.tryParse(_att(node, local) ?? '');
@@ -1689,7 +1706,7 @@ class _SlidesJob extends _Job {
     final rels = _rels(archive, 'ppt/_rels/presentation.xml.rels');
     final paths = <String>[];
     for (final id in _desc(presentation?.rootElement, 'sldId')) {
-      final rid = _att(id, 'id');
+      final rid = _relId(id);
       final target = rid == null ? null : rels[rid];
       if (target != null) paths.add(_resolvePath('ppt', target));
     }

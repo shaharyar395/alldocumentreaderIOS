@@ -198,17 +198,11 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       // Android App.kt (1.0.39): one "app_left" event (+ "<screen>_screen_left") per exit, not
       // when a full-screen ad or the system pickers / share sheet take over
+      if (!ads.fullScreenActive) ads.onBackground();
       if (!ads.fullScreenActive && !settings.suppressNextResume) {
-        if (guard.pausedAt == null) {
-          IosAnalytics.log('app_left', {
-            'screen': IosAnalytics.currentScreen,
-            'last_action': IosAnalytics.lastAction,
-            'reason': 'home',
-          });
-        }
+        if (guard.pausedAt == null) IosAnalytics.leaveApp();
         guard.pausedAt ??= DateTime.now();
       }
-      if (!ads.fullScreenActive) IosAnalytics.left();
       return;
     }
     if (state != AppLifecycleState.resumed) return;
