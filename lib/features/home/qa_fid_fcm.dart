@@ -45,8 +45,9 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
-  /// Writes the crash and app_error before the process dies. Crashlytics only
-  /// uploads the report the next time the app is opened.
+  /// Writes the crash, then aborts with SIGABRT. Flutter catches the plugin
+  /// crash() call, and exit() is not a crash, so neither one reaches this screen.
+  /// Crashlytics uploads the report the next time the app is opened.
   Future<void> _testCrash() async {
     IosAnalytics.rememberAction('btn_test_crash');
     await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');
@@ -58,9 +59,8 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
       fatal: true,
       printDetails: false,
     );
-    FirebaseCrashlytics.instance.crash();
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    exit(1);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    Process.killPid(pid, ProcessSignal.sigabrt);
   }
 
   @override
