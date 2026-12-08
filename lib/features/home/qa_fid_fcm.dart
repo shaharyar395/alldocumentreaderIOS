@@ -45,22 +45,13 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
-  /// A fatal report only reaches this Firebase page if the app stays alive long
-  /// enough to send it. Killing the process at once drops the report, and a
-  /// crash while the Xcode debugger is attached is not recorded.
+  /// A native fatal error. recordError stays in the app as a logged exception, and
+  /// Flutter catches the plugin crash() call, so neither one opens this Firebase page.
   Future<void> _testCrash() async {
     IosAnalytics.rememberAction('btn_test_crash');
     await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');
-    await FirebaseCrashlytics.instance.recordError(
-      Exception('Test Crash (QA)'),
-      StackTrace.current,
-      reason: 'Test Crash (QA)',
-      fatal: true,
-      printDetails: false,
-    );
-    await FirebaseCrashlytics.instance.sendUnsentReports();
-    await Future<void>.delayed(const Duration(seconds: 8));
-    Process.killPid(pid, ProcessSignal.sigabrt);
+    await FirebaseCrashlytics.instance.log('Test Crash (QA)');
+    await PlatformBridge.crashlyticsTestCrash();
   }
 
   @override

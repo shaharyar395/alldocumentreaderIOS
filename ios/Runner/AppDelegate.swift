@@ -2,6 +2,7 @@ import Flutter
 import GoogleMobileAds
 import google_mobile_ads
 import FirebaseCore
+import FirebaseCrashlytics
 import FirebaseInAppMessaging
 import FirebaseMessaging
 import MessageUI
@@ -24,20 +25,13 @@ import WidgetKit
     // TODO: QA_DEBUG_VIEW - Remove before App Store production release
     UserDefaults.standard.set(true, forKey: "/google/firebase/debug_mode")
     UserDefaults.standard.set(true, forKey: "/google/measurement/debug_mode")
-    // Crashlytics must install its crash handler before Flutter starts, or a test
-    // crash is caught and never sent.
-    if FirebaseApp.app() == nil {
-      FirebaseApp.configure()
-    }
-    // Take the in-app message renderer before Flutter starts and covers it.
-    FiamGate.shared.install()
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
     let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    // After the scene exists. Dart starts Firebase after the engine is up, so Crashlytics
+    // installs its crash handler last and this gate can keep the in-app message renderer.
+    FiamGate.shared.install()
     UIApplication.shared.registerForRemoteNotifications()
-    // Plugins replace the message gate and the push banner after launch. Put them back
-    // and keep them there, and keep the development push token Firebase will accept.
-    NotificationsKeep.start()
     return launched
   }
 
@@ -99,7 +93,7 @@ import WidgetKit
         FiamGate.shared.setBlocked(blocked)
         result(nil)
       case "refreshNotificationDisplay":
-        PushPresent.reinstall()
+        PushPresent.installAfterPlugins()
         FiamGate.shared.claim()
         result(nil)
       case "useSandboxApns":
@@ -108,6 +102,14 @@ import WidgetKit
           ApnsWait.shared.remember(data)
         }
         result(nil)
+      case "crashlyticsTestCrash":
+        // Thrown off the method channel. Flutter catches the plugin's crash() exception,
+        // and a Dart kill does not reach the Crashlytics handler.
+        result(nil)
+        DispatchQueue.main.async {
+          Crashlytics.crashlytics().log("Test Crash (QA)")
+          fatalError("Test Crash (QA)")
+        }
       case "deviceInfo":
         // for the Feedback e-mail: "iOS 17.5 · iPhone15,2" (like Android's version + model line)
         var info = utsname()
@@ -1995,13 +1997,6 @@ private final class ApnsWait {
     }
   }
 
-  /// Puts the stored Apple token back as a development token. Release builds are
-  /// marked production by the messaging plugin, and Firebase then refuses them.
-  func rewrite() {
-    guard let token, FirebaseApp.app() != nil else { return }
-    Messaging.messaging().setAPNSToken(token, type: .sandbox)
-  }
-
   func remember(_ deviceToken: Data) {
     token = deviceToken
     failure = nil
@@ -2036,13 +2031,9 @@ private final class ApnsWait {
     guard let token else { return }
     if FirebaseApp.app() != nil {
       Messaging.messaging().setAPNSToken(token, type: .sandbox)
-      // The messaging plugin sets a Release token to production after this and Firebase
-      // then refuses it. Put the sandbox token back for a while so a campaign can arrive.
-      for delay in [0.5, 2.0, 5.0, 12.0] {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-          guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
-          Messaging.messaging().setAPNSToken(token, type: .sandbox)
-        }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
+        Messaging.messaging().setAPNSToken(token, type: .sandbox)
       }
       return
     }
@@ -2062,34 +2053,6 @@ private final class ApnsWait {
   }
 }
 
-/// Puts the in-app message gate and the foreground push banner back after anything else
-/// (Firebase starting early, local notifications, a scene change) has replaced them.
-enum NotificationsKeep {
-  private static var started = false
-
-  /// Other plugins keep replacing the message gate, the banner handler, and the push
-  /// token. Check for the life of the process so a campaign is not dropped later.
-  static func start() {
-    if started { return }
-    started = true
-    restore()
-    let timer = Timer(timeInterval: 2, repeats: true) { _ in
-      restore()
-    }
-    RunLoop.main.add(timer, forMode: .common)
-  }
-
-  static func restore() {
-    if (InAppMessaging.inAppMessaging().messageDisplayComponent as AnyObject?) !== FiamGate.shared {
-      FiamGate.shared.claim()
-    }
-    if UNUserNotificationCenter.current().delegate !== PushPresent.shared {
-      PushPresent.reinstall()
-    }
-    ApnsWait.shared.rewrite()
-  }
-}
-
 /// Keeps the in-app message listener across pauses and holds a message that arrives on the
 /// splash screen, Welcome back, or a full-screen ad until a stable screen is in front.
 /// A button with no action URL dismisses the message.
@@ -2104,12 +2067,6 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
 
   func install() {
     claim()
-    // A missed unblock used to hide every later message. Show a held message once
-    // the splash and an opening ad have had time to finish.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-      guard let self, self.blocked else { return }
-      self.setBlocked(false)
-    }
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(claimFromNotification), name: UIApplication.willResignActiveNotification, object: nil)
     center.addObserver(self, selector: #selector(claimFromNotification), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -2138,31 +2095,9 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
   }
 
   func claim() {
-    claimAttempts = 0
-    captureRenderer()
-  }
-
-  /// Firebase installs its card renderer after configure. Taking the gate before that
-  /// renderer exists queues every message and never draws it.
-  private func captureRenderer() {
     let fiam = InAppMessaging.inAppMessaging()
     if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent
-      claimAttempts = 0
-    }
-    guard stock != nil else {
-      claimAttempts += 1
-      // The renderer can appear late. One retry loop keeps looking so a message
-      // is never left with nobody to draw it.
-      guard !waitingForRenderer else { return }
-      waitingForRenderer = true
-      let delay = claimAttempts < 40 ? 0.25 : 1.0
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-        guard let self else { return }
-        self.waitingForRenderer = false
-        self.captureRenderer()
-      }
-      return
     }
     if (fiam.messageDisplayComponent as AnyObject?) !== self {
       fiam.messageDisplayComponent = self
@@ -2209,8 +2144,6 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
   }
 
   private var liftTicks = 0
-  private var claimAttempts = 0
-  private var waitingForRenderer = false
 
   /// Raise the message for a few seconds. Image cards add their window after the first paint.
   private func scheduleLift() {
@@ -2262,12 +2195,6 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
   private var installed = false
 
   static func installAfterPlugins() {
-    reinstall()
-  }
-
-  /// Local notifications and the scene can replace the delegate after the first install.
-  /// Wrap whatever is current so a foreground push still gets a banner.
-  static func reinstall() {
     DispatchQueue.main.async {
       let center = UNUserNotificationCenter.current()
       if center.delegate == nil {
@@ -2279,7 +2206,7 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
 
   private func install() {
     let center = UNUserNotificationCenter.current()
-    if center.delegate === self { return }
+    if installed || center.delegate === self { return }
     next = center.delegate
     center.delegate = self
     installed = true

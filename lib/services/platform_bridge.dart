@@ -89,6 +89,13 @@ class PlatformBridge {
     }
   }
 
+  /// Ends the process with a native fatal error so Crashlytics can record it.
+  /// The plugin crash() call is caught by Flutter and never reaches the dashboard.
+  static Future<void> crashlyticsTestCrash() async {
+    if (!Platform.isIOS) return;
+    await _channel.invokeMethod<void>('crashlyticsTestCrash');
+  }
+
   /// The entitlements use the development APNs environment. Firebase must be told that
   /// or it rejects the token and no push arrives.
   static Future<void> useSandboxApns(String token) async {
