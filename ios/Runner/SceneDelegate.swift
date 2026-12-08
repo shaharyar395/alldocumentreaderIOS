@@ -24,6 +24,8 @@ class SceneDelegate: FlutterSceneDelegate {
   override func sceneDidBecomeActive(_ scene: UIScene) {
     super.sceneDidBecomeActive(scene)
     PlatformBridge.noteForeground()
+    PushPresent.reinstall()
+    FiamGate.shared.claim()
   }
 
   override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

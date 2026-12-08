@@ -648,14 +648,14 @@ class IosAnalytics {
     _button = name;
   }
 
-  static void appError(String area, String reason, {bool fatal = true, String? trigger}) {
-    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+  static Future<void> appError(String area, String reason, {bool fatal = true, String? trigger}) {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return Future<void>.value();
     final failing = sanitize((trigger == null || trigger.trim().isEmpty) ? _button : trigger);
     final prior = failing == _button ? _buttonBefore : _button;
     final message = _errorMessage(reason);
     final where = currentScreen.trim().isEmpty ? 'none' : currentScreen;
     final feature = _errorFeature(area);
-    unawaited(_emitAppError(
+    return _emitAppError(
       category: _errorCategory(area, reason),
       code: _errorCode(reason),
       message: message,
@@ -665,7 +665,7 @@ class IosAnalytics {
       previousScreen: previousScreen.trim().isEmpty ? 'none' : previousScreen,
       previousAction: prior.trim().isEmpty ? 'none' : prior,
       fatal: fatal,
-    ));
+    );
   }
 
   static Future<void> _emitAppError({
@@ -680,7 +680,7 @@ class IosAnalytics {
     required bool fatal,
   }) async {
     final network = await _readNetwork();
-    _event('app_error', {
+    await _event('app_error', {
       'error_category': category,
       'error_code': code,
       'error_message': message,
@@ -955,14 +955,16 @@ class IosAnalytics {
     });
   }
 
-  static void _event(String name, Map<String, Object> params) {
+  static Future<void> _event(String name, Map<String, Object> params) async {
     if (!_on) return;
     final safeName = sanitize(name);
     if (safeName.isEmpty) return;
     final safe = _safe(params);
-    FirebaseAnalytics.instance.logEvent(name: safeName, parameters: safe.isEmpty ? null : safe).catchError((Object error) {
+    try {
+      await FirebaseAnalytics.instance.logEvent(name: safeName, parameters: safe.isEmpty ? null : safe);
+    } catch (error) {
       debugPrint('analytics $safeName: $error');
-    });
+    }
   }
 
   static Map<String, Object> _safe(Map<String, Object> params) {

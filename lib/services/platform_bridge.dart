@@ -79,6 +79,27 @@ class PlatformBridge {
     }
   }
 
+  /// Puts the foreground-push banner and the in-app message gate back after other plugins.
+  static Future<void> refreshNotificationDisplay() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('refreshNotificationDisplay');
+    } catch (error) {
+      debugPrint('notifications: $error');
+    }
+  }
+
+  /// The entitlements use the development APNs environment. Firebase must be told that
+  /// or it rejects the token and no push arrives.
+  static Future<void> useSandboxApns(String token) async {
+    if (!Platform.isIOS || token.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('useSandboxApns', {'token': token});
+    } catch (error) {
+      debugPrint('push token: $error');
+    }
+  }
+
   /// Splash, Welcome back, and full-screen ads queue an in-app message instead of showing it.
   static Future<void> fiamBlocked(bool blocked) async {
     if (!Platform.isIOS) return;

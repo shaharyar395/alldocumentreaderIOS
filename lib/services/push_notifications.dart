@@ -110,6 +110,7 @@ class PushNotifications {
     });
     final initial = await messaging.getInitialMessage();
     if (initial != null) await _opened(initial);
+    await PlatformBridge.refreshNotificationDisplay();
     unawaited(_subscribe(messaging));
   }
 
@@ -165,6 +166,8 @@ class PushNotifications {
       try {
         final apns = await messaging.getAPNSToken();
         if (apns != null) {
+          await PlatformBridge.useSandboxApns(apns);
+          await PlatformBridge.refreshNotificationDisplay();
           await messaging.subscribeToTopic(topic);
           return;
         }

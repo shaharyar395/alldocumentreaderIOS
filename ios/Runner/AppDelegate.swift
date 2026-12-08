@@ -90,6 +90,16 @@ import WidgetKit
         let blocked = (call.arguments as? [String: Any])?["blocked"] as? Bool ?? true
         FiamGate.shared.setBlocked(blocked)
         result(nil)
+      case "refreshNotificationDisplay":
+        PushPresent.reinstall()
+        FiamGate.shared.claim()
+        result(nil)
+      case "useSandboxApns":
+        let hex = (call.arguments as? [String: Any])?["token"] as? String ?? ""
+        if let data = PlatformBridge.dataFromHex(hex) {
+          ApnsWait.shared.remember(data)
+        }
+        result(nil)
       case "deviceInfo":
         // for the Feedback e-mail: "iOS 17.5 · iPhone15,2" (like Android's version + model line)
         var info = utsname()
@@ -377,6 +387,21 @@ enum PlatformBridge {
   /// One PDF page as a JPEG, the same way Android's PdfRenderer draws it for PDF → Word:
   /// the page the user sees, scaled up to 1.25 and at most 1200 px on the long side.
   /// [invert] keeps the reader's colour inversion in the saved file.
+  /// APNs token hex from Flutter, so Firebase can be given the sandbox token.
+  static func dataFromHex(_ hex: String) -> Data? {
+    let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, clean.count % 2 == 0 else { return nil }
+    var data = Data(capacity: clean.count / 2)
+    var index = clean.startIndex
+    while index < clean.endIndex {
+      let next = clean.index(index, offsetBy: 2)
+      guard let byte = UInt8(clean[index..<next], radix: 16) else { return nil }
+      data.append(byte)
+      index = next
+    }
+    return data
+  }
+
   static func renderPdfPage(path: String, index: Int, invert: Bool = false) -> [String: Any]? {
     let document: PDFDocument
     if drawnPdfPath == path, let cached = drawnPdf {
@@ -1962,6 +1987,13 @@ private final class ApnsWait {
     }
   }
 
+  func remember(_ deviceToken: Data) {
+    token = deviceToken
+    failure = nil
+    attempts = 0
+    scheduleWrite()
+  }
+
   func didRegister(_ deviceToken: Data) {
     token = deviceToken
     failure = nil
@@ -2052,10 +2084,26 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     }
   }
 
-  private func claim() {
+  func claim() {
+    claimAttempts = 0
+    captureRenderer()
+  }
+
+  /// Firebase installs its card renderer after configure. Taking the gate before that
+  /// renderer exists queues every message and never draws it.
+  private func captureRenderer() {
     let fiam = InAppMessaging.inAppMessaging()
     if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent
+      claimAttempts = 0
+    }
+    guard stock != nil else {
+      claimAttempts += 1
+      if claimAttempts > 40 { return }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+        self?.captureRenderer()
+      }
+      return
     }
     if (fiam.messageDisplayComponent as AnyObject?) !== self {
       fiam.messageDisplayComponent = self
@@ -2102,6 +2150,7 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
   }
 
   private var liftTicks = 0
+  private var claimAttempts = 0
 
   /// Raise the message for a few seconds. Image cards add their window after the first paint.
   private func scheduleLift() {
@@ -2153,6 +2202,12 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
   private var installed = false
 
   static func installAfterPlugins() {
+    reinstall()
+  }
+
+  /// Local notifications and the scene can replace the delegate after the first install.
+  /// Wrap whatever is current so a foreground push still gets a banner.
+  static func reinstall() {
     DispatchQueue.main.async {
       let center = UNUserNotificationCenter.current()
       if center.delegate == nil {
@@ -2164,7 +2219,7 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
 
   private func install() {
     let center = UNUserNotificationCenter.current()
-    if installed || center.delegate === self { return }
+    if center.delegate === self { return }
     next = center.delegate
     center.delegate = self
     installed = true

@@ -8,6 +8,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 
@@ -44,6 +45,24 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
+  /// Writes the crash and app_error before the process dies. Crashlytics only
+  /// uploads the report the next time the app is opened.
+  Future<void> _testCrash() async {
+    IosAnalytics.rememberAction('btn_test_crash');
+    await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    await FirebaseCrashlytics.instance.recordError(
+      Exception('Test Crash (QA)'),
+      StackTrace.current,
+      reason: 'Test Crash (QA)',
+      fatal: true,
+      printDetails: false,
+    );
+    FirebaseCrashlytics.instance.crash();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    exit(1);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!qaFidFcmButtons || !Platform.isIOS) return const SizedBox.shrink();
@@ -57,7 +76,7 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
             borderRadius: BorderRadius.circular(8),
             elevation: 8,
             child: InkWell(
-              onTap: () => FirebaseCrashlytics.instance.crash(),
+              onTap: _testCrash,
               child: const SizedBox(
                 height: 40,
                 child: Padding(
