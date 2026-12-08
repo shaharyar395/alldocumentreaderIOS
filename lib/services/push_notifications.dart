@@ -43,27 +43,52 @@ class PushNotifications {
       final messaging = FirebaseMessaging.instance;
       final before = await messaging.getNotificationSettings();
       final asking = before.authorizationStatus == AuthorizationStatus.notDetermined;
+      final prefs = await SharedPreferences.getInstance();
+      final previous = prefs.getString('push_perm');
+      final attempt = previous == null ? 1 : 2;
+      if (asking) {
+        IosAnalytics.permission(
+          type: 'notifications',
+          status: 'prompt_shown',
+          trigger: 'auto_on_launch',
+          popup: 'system_dialog',
+          attempt: attempt,
+          feature: 'general_navigation',
+        );
+      }
       // one system prompt for both: the local reminders' request (alert + sound)
       final grantedLocal = await LocalReminders.requestPermission(track: false);
       final after = await messaging.getNotificationSettings();
       final granted = grantedLocal ||
           after.authorizationStatus == AuthorizationStatus.authorized ||
           after.authorizationStatus == AuthorizationStatus.provisional;
-      final prefs = await SharedPreferences.getInstance();
-      final previous = prefs.getString('push_perm');
       final status = granted ? 'granted' : 'denied';
-      if (previous != null && previous != status) {
-        IosAnalytics.permission(type: 'notifications', status: status, trigger: 'settings');
+      if (previous != null && previous != status && !asking) {
+        IosAnalytics.permission(
+          type: 'notifications',
+          status: status,
+          trigger: 'settings',
+          popup: 'settings_redirect_popup',
+          attempt: attempt,
+          feature: 'general_navigation',
+        );
       }
       await prefs.setString('push_perm', status);
-      if (asking && after.authorizationStatus != AuthorizationStatus.notDetermined) {
-        IosAnalytics.permission(type: 'notifications', status: status);
+      if (asking) {
+        IosAnalytics.permission(
+          type: 'notifications',
+          status: status,
+          trigger: 'auto_on_launch',
+          popup: 'system_dialog',
+          attempt: attempt,
+          feature: 'general_navigation',
+        );
       }
       await _start(messaging);
       await LocalReminders.onRealOpen();
     } catch (error) {
       debugPrint('push: $error');
-      IosAnalytics.appError('push', 'delivery_failed');
+      IosAnalytics.appError('push', 'delivery_failed', fatal: false, trigger: 'auto_on_launch');
     }
   }
 

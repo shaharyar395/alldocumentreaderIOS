@@ -12,6 +12,7 @@ import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../create/pdf_picker_page.dart';
 import '../create/tool_widgets.dart';
+import '../reader/doc_pages.dart';
 import '../reader/reader_page.dart';
 import 'manage_pages_page.dart';
 import 'markup_page.dart';
@@ -25,6 +26,7 @@ String _pickEvent(MarkTool tool) => switch (tool) {
   MarkTool.editText => 'edit_text_pick_file_tapped',
   MarkTool.text => 'add_text_pick_file_tapped',
   MarkTool.sign => 'sign_pick_file_tapped',
+  MarkTool.none => 'pdf_edit_pick_file_tapped',
   _ => 'annotate_pick_file_tapped',
 };
 
@@ -34,13 +36,22 @@ String _pickEvent(MarkTool tool) => switch (tool) {
 /// reader with the editor on top, so back from the editor lands in the reader, like the Android
 /// app. Returns true when the PDF was saved (the caller reloads it, like ViewerActivity does on
 /// RESULT_OK).
-Future<bool> openMarkup(BuildContext context, {DocEntry? entry, MarkTool tool = MarkTool.pen, int page = 0}) async {
+Future<bool> openMarkup(
+  BuildContext context, {
+  DocEntry? entry,
+  MarkTool tool = MarkTool.pen,
+  int page = 0,
+  List<DocPage>? officePages,
+}) async {
   if (entry != null) {
-    if (entry.kind != DocKind.pdf) {
+    final office = officePages != null && officePages.isNotEmpty;
+    if (entry.kind != DocKind.pdf && !office) {
       showToast(context, S.of(context).t('noTextLayer'));
       return false;
     }
-    final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => MarkupPage(entry: entry, tool: tool, page: page)));
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => MarkupPage(entry: entry, tool: tool, page: page, officePages: office ? officePages : null)),
+    );
     return saved ?? false;
   }
   final target = await pickPdfOrImage(context, pickEvent: _pickEvent(tool), addFromFiles: tool == MarkTool.editText);

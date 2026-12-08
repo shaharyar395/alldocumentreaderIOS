@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:firebase_app_installations/firebase_app_installations.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,8 +12,9 @@ import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 
 /// TODO: QA_FID_FCM - Remove this file and the home overlay before the App Store release.
-/// On for Xcode runs and shared test builds. Set to false to hide both buttons.
-const qaFidFcmButtons = true;
+/// On for Xcode runs and shared test builds, including a release QA .ipa.
+/// Hide before the App Store build with --dart-define=ENABLE_QA_TOOLS=false.
+const qaFidFcmButtons = bool.fromEnvironment('ENABLE_QA_TOOLS', defaultValue: true);
 
 /// Android fragment_home.xml: a labeled FID button and a transparent FCM tap target,
 /// both sitting above the bottom bar on the All files screen.
@@ -47,6 +49,27 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     if (!qaFidFcmButtons || !Platform.isIOS) return const SizedBox.shrink();
     return Stack(
       children: [
+        PositionedDirectional(
+          start: 12,
+          bottom: 60,
+          child: Material(
+            color: const Color(0xCCB3261E),
+            borderRadius: BorderRadius.circular(8),
+            elevation: 8,
+            child: InkWell(
+              onTap: () => FirebaseCrashlytics.instance.crash(),
+              child: const SizedBox(
+                height: 40,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Center(
+                    child: Text('Test Crash (QA)', style: TextStyle(color: Colors.white, fontSize: 13)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
         PositionedDirectional(
           start: 12,
           bottom: 12,

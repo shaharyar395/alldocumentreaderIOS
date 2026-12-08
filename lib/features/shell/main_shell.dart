@@ -57,6 +57,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
       IosAnalytics.back(_index == 1 ? 'tools' : 'settings');
       setState(() => _index = 0);
       settings.setTab(0, notify: false);
+      IosAnalytics.activate('all_files', {'entry_method': 'back_button'});
       return;
     }
     if (_exiting) return;
@@ -69,7 +70,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
     if (await shouldShowExploreOnExit(context)) {
       if (!mounted) return;
       _exiting = true;
-      await showExploreSheet(context);
+      await showExploreSheet(context, placement: 'back_to_home');
       _exiting = false;
       SystemNavigator.pop();
       return;
@@ -127,7 +128,12 @@ class _MainShellState extends State<MainShell> with RouteAware {
   /// Back on the main screen from another page: sometimes "Do you think … is helpful?".
   @override
   void didPopNext() {
-    IosAnalytics.activate(_shellScreen(_index), {'entry_method': 'back_button'});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      IosAnalytics.activate(_shellScreen(_index), {'entry_method': 'back_button'});
+    });
     final settings = AppScope.of(context).settings;
     if (!settings.coachSeen || !HelpfulPrompt.shouldShow(settings)) return;
     Future<void>.delayed(const Duration(milliseconds: 700), () {
@@ -166,7 +172,8 @@ class _MainShellState extends State<MainShell> with RouteAware {
 
   void _selectTab(int value) {
     if (_index == value) return; // setOnItemReselectedListener: no-op
-    IosAnalytics.left(_shellScreen(_index));
+    const names = ['all_files', 'tools', 'settings'];
+    IosAnalytics.select('tab_${names[value]}', contentType: 'bottom_tab', selectionValue: names[value], screen: names[_index]);
     setState(() => _index = value);
     // The bar already rebuilt above. setTab used to notify the whole app, which rebuilt every
     // screen on the tab tap and made the switch feel stuck.
@@ -208,7 +215,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
                         children: [HomeTab(onHintsReady: _onHintsReady, visible: _index == 0), const ToolsTab(), const SettingsTab()],
                       ),
                     ),
-                    ColoredBox(color: c.bgScreen, child: const BannerSlot()),
+                    ColoredBox(color: c.bgScreen, child: const BannerSlot(placement: 'home_banner')),
                     SafeArea(
                       top: false,
                       child: Padding(
@@ -240,6 +247,7 @@ class _MainShellState extends State<MainShell> with RouteAware {
                       child: _DiscoverTip(
                         onOpen: () {
                           settings.setFlag('discoverSeen', true);
+                          IosAnalytics.featureStart('create_pdf');
                           createBlankPdf(context);
                         },
                         onClose: () => settings.setFlag('discoverSeen', true),

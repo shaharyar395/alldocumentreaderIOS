@@ -131,7 +131,7 @@ class _UnlockSheetState extends State<_UnlockSheet> {
     if (_watching) return;
     setState(() => _watching = true);
     IosAnalytics.select('watch_ad', screen: 'tool_unlock', feature: widget.tool.key);
-    final earned = await AppScope.of(context).ads.showRewarded();
+    final earned = await AppScope.of(context).ads.showRewarded(feature: widget.tool.key);
     if (!mounted) return;
     if (!earned) {
       setState(() => _watching = false);
@@ -146,6 +146,7 @@ class _UnlockSheetState extends State<_UnlockSheet> {
 
   void _premium() {
     IosAnalytics.select('premium', screen: 'tool_unlock', feature: 'premium');
+    IosAnalytics.paywallFrom('locked_feature_gate');
     final navigator = Navigator.of(context);
     navigator.pop(false);
     navigator.push(MaterialPageRoute(builder: (_) => const PremiumPage()));

@@ -190,7 +190,7 @@ class _StorageBrowserPageState extends State<StorageBrowserPage> {
                             },
                           ),
               ),
-              const BannerSlot(unit: 2),
+              const BannerSlot(unit: 2, placement: 'file_list_banner'),
             ],
           ),
         ),

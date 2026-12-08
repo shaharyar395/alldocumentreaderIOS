@@ -263,16 +263,42 @@ class LocalReminders {
     final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
     final before = await ios?.checkPermissions();
     final asked = before?.isEnabled == true;
-    final granted = await ios?.requestPermissions(alert: true, badge: false, sound: true) == true;
     final prefs = await SharedPreferences.getInstance();
     final previous = prefs.getString('local_perm');
+    final attempt = previous == null ? 1 : 2;
+    final willPrompt = !asked && previous == null;
+    if (track && willPrompt) {
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: 'prompt_shown',
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+      );
+    }
+    final granted = await ios?.requestPermissions(alert: true, badge: false, sound: true) == true;
     final status = granted ? 'granted' : 'denied';
     if (previous != null && previous != status) {
-      IosAnalytics.permission(type: 'notifications', status: status, trigger: 'settings');
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: status,
+        trigger: 'settings',
+        popup: 'settings_redirect_popup',
+        attempt: attempt,
+        feature: 'general_navigation',
+      );
     }
     await prefs.setString('local_perm', status);
-    if (track && !asked) {
-      IosAnalytics.permission(type: 'notifications', status: status);
+    if (track && willPrompt) {
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: status,
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+      );
     }
     if (!granted) await _cancelStored(prefs);
     return granted;
@@ -288,14 +314,14 @@ class LocalReminders {
     if (!enabled) {
       // Never asked yet: don't mark it denied, and don't schedule.
       if (previous == 'granted') {
-        IosAnalytics.permission(type: 'notifications', status: 'denied', trigger: 'settings');
+        IosAnalytics.permission(type: 'notifications', status: 'denied', trigger: 'settings', popup: 'settings_redirect_popup', feature: 'general_navigation');
         await prefs.setString('local_perm', 'denied');
         await _cancelStored(prefs);
       }
       return;
     }
     if (previous != null && previous != 'granted') {
-      IosAnalytics.permission(type: 'notifications', status: 'granted', trigger: 'settings');
+      IosAnalytics.permission(type: 'notifications', status: 'granted', trigger: 'settings', popup: 'settings_redirect_popup', feature: 'general_navigation');
     }
     if (previous != 'granted') await prefs.setString('local_perm', 'granted');
     final now = DateTime.now().millisecondsSinceEpoch;

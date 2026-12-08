@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 
 import '../../app_scope.dart';
@@ -120,6 +121,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   /// Convert to PDF → "Converting… (x%)" → Converted successfully (like the other converters).
   Future<void> _convert() async {
     if (_converting) return;
+    IosAnalytics.featureStart('image_to_pdf', source: 'image_viewer');
     final s = S.of(context);
     final scope = AppScope.of(context);
     final name = _entry.name;
@@ -255,7 +257,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                 ),
               ),
             ),
-            const BannerSlot(unit: 2),
+            const BannerSlot(unit: 2, placement: 'reader_banner'),
           ],
         ),
       ),

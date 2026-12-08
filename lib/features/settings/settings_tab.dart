@@ -173,6 +173,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       tooltip: s.t('getPremium'),
                       onTap: () {
                         IosAnalytics.select('premium', screen: 'settings', feature: 'premium');
+                        IosAnalytics.paywallFrom('settings_crown');
                         _push(const PremiumPage());
                       },
                     ),
@@ -198,6 +199,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       child: _PremiumBanner(
                         onTap: () {
                           IosAnalytics.select('remove_ads', screen: 'settings', feature: 'premium');
+                          IosAnalytics.paywallFrom('settings_banner');
                           _push(const PremiumPage());
                         },
                       ),

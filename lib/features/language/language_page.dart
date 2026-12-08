@@ -30,9 +30,7 @@ class _LanguagePageState extends State<LanguagePage> {
   void initState() {
     super.initState();
     IosAnalytics.activate('language', {'entry_method': widget.firstLaunch ? 'cold_start' : 'settings'});
-    if (widget.firstLaunch) {
-      IosAnalytics.tutorialBegin();
-    }
+    if (widget.firstLaunch) IosAnalytics.onboardingShown();
     if (widget.firstLaunch) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _askNotifications());
     }
@@ -161,7 +159,7 @@ class _LanguagePageState extends State<LanguagePage> {
             // AdBar on the page colour (the nav bar area too)
             ColoredBox(
               color: c.bgScreen,
-              child: const SafeArea(top: false, child: BannerSlot(reserveSpace: true)),
+              child: const SafeArea(top: false, child: BannerSlot(reserveSpace: true, placement: 'language_banner')),
             ),
           ],
         ),

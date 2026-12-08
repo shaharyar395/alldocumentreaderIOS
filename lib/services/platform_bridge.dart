@@ -384,8 +384,8 @@ class PlatformBridge {
   }
 
   /// iOS PDFKit: one page drawn as a JPEG, plus its size in points. Null when it cannot be drawn.
-  static Future<({Uint8List jpeg, double width, double height})?> renderPdfPage(String path, int index) async {
-    final raw = await _channel.invokeMethod<Map<Object?, Object?>>('renderPdfPage', {'path': path, 'index': index});
+  static Future<({Uint8List jpeg, double width, double height})?> renderPdfPage(String path, int index, {bool invert = false}) async {
+    final raw = await _channel.invokeMethod<Map<Object?, Object?>>('renderPdfPage', {'path': path, 'index': index, 'invert': invert});
     if (raw == null) return null;
     final jpeg = raw['jpeg'];
     final width = raw['width'];

@@ -326,15 +326,15 @@ Future<List<ScanPage>> addScanPages(
     if (shots == null) return const [];
     paths = shots.paths;
     cropped = shots.fromScanner;
-    if (imageToPdf && paths.isNotEmpty) {
-      job.fromCamera = true;
-      IosAnalytics.featureStep('image_to_pdf', step: 2, name: 'processing_started');
+    if (paths.isNotEmpty) {
+      if (imageToPdf) job.fromCamera = true;
+      IosAnalytics.featureStep(imageToPdf ? 'image_to_pdf' : 'scan_to_pdf', step: 2, name: 'file_selected');
     }
   } else {
     paths = await pickGalleryImages();
-    if (imageToPdf && paths.isNotEmpty) {
-      job.fromGallery = true;
-      IosAnalytics.featureStep('image_to_pdf', step: 2, name: 'file_selected');
+    if (paths.isNotEmpty) {
+      if (imageToPdf) job.fromGallery = true;
+      IosAnalytics.featureStep(imageToPdf ? 'image_to_pdf' : 'scan_to_pdf', step: 2, name: 'file_selected');
     }
   }
   if (paths.isEmpty || !context.mounted) return const [];

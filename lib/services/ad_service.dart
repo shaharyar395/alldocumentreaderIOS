@@ -13,6 +13,7 @@ import 'ad_remote_config.dart';
 import 'in_app_messages.dart';
 import 'ios_analytics.dart';
 import 'ios_growth.dart';
+import 'platform_bridge.dart';
 
 class AdUnits {
   /// Documents Reader: Your DocsEra. These units are the iOS AdMob app only.
@@ -26,20 +27,40 @@ class AdUnits {
   /// This app's rewarded unit. Requested only from the tool-unlock sheet.
   static const _rewardedIos = 'ca-app-pub-9297250663056879/9521561865';
 
-  /// Every build requests these production units. A failed load stays on them.
+  /// Google's iOS demo units. They fill on Xcode and TestFlight. An App Store
+  /// install never requests them.
+  static const _bannerTest = 'ca-app-pub-3940256099942544/2435281174';
+  static const _appOpenTest = 'ca-app-pub-3940256099942544/5575463023';
+  static const _interstitialTest = 'ca-app-pub-3940256099942544/4411468910';
+  static const _nativeTest = 'ca-app-pub-3940256099942544/3986624511';
+  static const _rewardedTest = 'ca-app-pub-3940256099942544/1712485313';
+
+  static bool _store = false;
+  static bool _known = false;
+
+  /// App Store installs use the production units. Every other install uses the demo units,
+  /// because the production units return no ad until the app is on the store.
+  static Future<void> resolve() async {
+    if (_known) return;
+    _store = await PlatformBridge.installedFromAppStore();
+    _known = true;
+  }
+
+  static bool get _test => !_store;
+
   /// One banner unit is configured, so home and the other screens request that same unit.
-  static String bannerFor(int unit) => unit == 2 ? _banner2Ios : _bannerIos;
+  static String bannerFor(int unit) => _test ? _bannerTest : (unit == 2 ? _banner2Ios : _bannerIos);
 
   static String get banner => bannerFor(1);
 
-  static String get appOpen => _appOpenIos;
+  static String get appOpen => _test ? _appOpenTest : _appOpenIos;
 
-  /// One production interstitial. A second interstitial is not requested.
-  static String get interstitial => _interstitialIos;
+  /// One interstitial. A second interstitial is not requested.
+  static String get interstitial => _test ? _interstitialTest : _interstitialIos;
 
-  static String get native => _nativeIos;
+  static String get native => _test ? _nativeTest : _nativeIos;
 
-  static String get rewarded => _rewardedIos;
+  static String get rewarded => _test ? _rewardedTest : _rewardedIos;
 }
 
 class AdService {
@@ -87,6 +108,15 @@ class AdService {
 
   /// "Get Premium" after the category ad was already offered in this app run.
   bool premiumOfferedThisRun = false;
+
+  /// Where the next native impression was opened from (`explore_more_apps` or `back_to_home`).
+  String _nativePlacement = 'explore_more_apps';
+
+  String get nativePlacement => _nativePlacement;
+
+  void expectNative(String placement) {
+    if (placement.isNotEmpty) _nativePlacement = placement;
+  }
 
   /// Completes when the ads SDK has started (or could not start), so the launch ad can wait for it.
   final Completer<void> _startup = Completer<void>();
@@ -203,6 +233,7 @@ class AdService {
     }
     _startingAds = true;
     try {
+      await AdUnits.resolve();
       await MobileAds.instance.initialize();
       ready = true;
       if (canShow) {
@@ -237,7 +268,7 @@ class AdService {
   /// When that wait ends with no app-open ad, a ready interstitial is shown instead. That
   /// fallback ignores the 45-second gap. A stuck consent check cannot hold the screen past
   /// the wait plus 8 seconds.
-  Future<void> showAppOpen({Duration wait = const Duration(seconds: 12)}) async {
+  Future<void> showAppOpen({Duration wait = const Duration(seconds: 12), String placement = 'app_launch'}) async {
     if (settings.premium || !AdRemoteConfig.adsEnabled || kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return;
     if (_fullScreen && !_hasAppOpen && !_hasInterstitial) _fullScreen = false;
     if (_fullScreen) return;
@@ -254,7 +285,7 @@ class AdService {
         final timeUp = !DateTime.now().isBefore(begun.add(wait));
         final ad = _takeAppOpen();
         if (ad != null) {
-          await _presentAppOpen(ad);
+          await _presentAppOpen(ad, placement);
           return;
         }
         if (!timeUp) {
@@ -263,7 +294,9 @@ class AdService {
           continue;
         }
         if (AdRemoteConfig.interstitialAds && _hasInterstitial) {
-          await showInterstitial(force: true, untilClosed: true);
+          await showInterstitial(force: true, untilClosed: true, placement: placement);
+        } else {
+          IosAnalytics.adShown('app_open', status: 'not_ready', placement: placement, error: 'no_fill');
         }
         _loadAppOpen();
         return;
@@ -275,10 +308,10 @@ class AdService {
     _loadAppOpen();
   }
 
-  Future<void> _presentAppOpen(AppOpenAd ad) async {
+  Future<void> _presentAppOpen(AppOpenAd ad, String placement) async {
     final done = Completer<void>();
     ad.fullScreenContentCallback = FullScreenContentCallback(
-      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('app_open', placement: 'app_open'),
+      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('app_open', placement: placement),
       onAdImpression: (_) => IosGrowth.adImpression(format: 'app_open'),
       onAdDismissedFullScreenContent: (ad) {
         IosAnalytics.adClosed('app_open');
@@ -290,7 +323,7 @@ class AdService {
       },
       onAdFailedToShowFullScreenContent: (ad, error) {
         debugPrint('app open show: $error');
-        IosAnalytics.adShown('app_open', status: 'not_ready', placement: 'app_open', error: 'show_failed');
+        IosAnalytics.adShown('app_open', status: 'not_ready', placement: placement, error: 'show_failed');
         _closed();
         ad.dispose();
         _loadAppOpen();
@@ -306,7 +339,14 @@ class AdService {
   /// [honorCooldown] still applies when the call is forced. The file-type timer starts when
   /// the ad is dismissed. [wait] gives a convert or save up to 8 seconds for an ad to load.
   /// [unit] is unused; one production interstitial is requested.
-  Future<bool> showInterstitial({bool force = false, bool untilClosed = false, int unit = 1, bool honorCooldown = false, bool wait = false}) async {
+  Future<bool> showInterstitial({
+    bool force = false,
+    bool untilClosed = false,
+    int unit = 1,
+    bool honorCooldown = false,
+    bool wait = false,
+    String placement = 'file_save_or_export',
+  }) async {
     if (!canShow || !AdRemoteConfig.interstitialAds || _fullScreen) return false;
     final last = _lastInterstitial;
     if (!force && last != null && DateTime.now().difference(last) < const Duration(seconds: 45)) {
@@ -329,13 +369,13 @@ class AdService {
     final ad = _takeInterstitial();
     if (ad == null) {
       debugPrint('interstitial: none, continue');
-      if (wait) IosAnalytics.adShown('interstitial', status: 'not_ready', error: 'not_loaded');
+      IosAnalytics.adShown('interstitial', status: 'not_ready', placement: placement, error: 'no_fill');
       _loadInterstitial();
       return false;
     }
     final closed = Completer<bool>();
     ad.fullScreenContentCallback = FullScreenContentCallback(
-      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('interstitial', placement: 'interstitial'),
+      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('interstitial', placement: placement),
       onAdImpression: (_) => IosGrowth.adImpression(format: 'interstitial'),
       onAdDismissedFullScreenContent: (ad) {
         final closedAt = DateTime.now();
@@ -349,7 +389,7 @@ class AdService {
       },
       onAdFailedToShowFullScreenContent: (ad, error) {
         debugPrint('interstitial show: $error');
-        IosAnalytics.adShown('interstitial', status: 'not_ready', error: 'show_failed');
+        IosAnalytics.adShown('interstitial', status: 'not_ready', placement: placement, error: 'show_failed');
         _closed();
         ad.dispose();
         _loadInterstitial();
@@ -364,6 +404,7 @@ class AdService {
       await ad.show();
     } catch (error) {
       debugPrint('interstitial: $error');
+      IosAnalytics.adShown('interstitial', status: 'not_ready', placement: placement, error: 'show_failed');
       if (_fullScreen) _closed();
       ad.dispose();
       _loadInterstitial();
@@ -385,7 +426,8 @@ class AdService {
     loadNativeAds();
   }
 
-  /// Release, TestFlight, and App Store builds keep the production units when a load fails.
+  /// A failed load stays on the units chosen for this install. App Store builds do not
+  /// switch to the demo units.
   bool noteLoadError(LoadAdError error) {
     debugPrint('ad load: ${error.message}');
     return false;
@@ -504,7 +546,7 @@ class AdService {
         listener: NativeAdListener(
           onAdImpression: (_) {
             IosGrowth.adImpression(format: 'native');
-            IosAnalytics.adShown('native');
+            IosAnalytics.adShown('native', placement: _nativePlacement);
           },
           onPaidEvent: (ad, micros, precision, currency) {
             IosGrowth.adRevenue(micros / 1000000.0, currency);
@@ -577,7 +619,7 @@ class AdService {
         },
         onAdImpression: (_) {
           IosGrowth.adImpression(format: 'native');
-          IosAnalytics.adShown('native');
+          IosAnalytics.adShown('native', placement: 'result_preview');
         },
         onPaidEvent: (ad, micros, precision, currency) => IosGrowth.adRevenue(micros / 1000000.0, currency),
       ),
@@ -774,7 +816,7 @@ class AdService {
   }
 
   /// True only after the reward is earned and the ad has closed. A failed load does not unlock.
-  Future<bool> showRewarded() async {
+  Future<bool> showRewarded({String placement = 'tool_unlock', String? feature}) async {
     if (!canShow) return false;
     if (_rewarded == null) {
       preloadRewarded();
@@ -784,14 +826,14 @@ class AdService {
     final ad = _rewarded;
     _rewarded = null;
     if (ad == null || !canShow) {
-      IosAnalytics.adShown('rewarded', status: 'not_ready', placement: 'tool_unlock', error: 'not_loaded');
+      IosAnalytics.adShown('rewarded', status: 'not_ready', placement: placement, error: 'no_fill', screen: 'tool_unlock', feature: feature);
       return false;
     }
     final closed = Completer<bool>();
     var earned = false;
     ad.fullScreenContentCallback = FullScreenContentCallback(
       onAdImpression: (_) => IosGrowth.adImpression(format: 'rewarded'),
-      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('rewarded', placement: 'tool_unlock'),
+      onAdShowedFullScreenContent: (_) => IosAnalytics.adShown('rewarded', placement: placement, screen: 'tool_unlock', feature: feature),
       onAdDismissedFullScreenContent: (ad) {
         _closed();
         ad.dispose();
@@ -799,7 +841,7 @@ class AdService {
       },
       onAdFailedToShowFullScreenContent: (ad, error) {
         debugPrint('rewarded show: $error');
-        IosAnalytics.adShown('rewarded', status: 'not_ready', placement: 'tool_unlock', error: 'show_failed');
+        IosAnalytics.adShown('rewarded', status: 'not_ready', placement: placement, error: 'show_failed', screen: 'tool_unlock', feature: feature);
         _closed();
         ad.dispose();
         if (!closed.isCompleted) closed.complete(false);
@@ -812,6 +854,7 @@ class AdService {
       });
     } catch (error) {
       debugPrint('rewarded: $error');
+      IosAnalytics.adShown('rewarded', status: 'not_ready', placement: placement, error: 'show_failed', screen: 'tool_unlock', feature: feature);
       if (_fullScreen) _closed();
       if (!closed.isCompleted) closed.complete(false);
     }

@@ -460,6 +460,7 @@ class _ManagePagesPageState extends State<ManagePagesPage> {
       await scope.library.scan();
       pill.dismiss();
       if (!mounted) return;
+      IosAnalytics.featureComplete('manage_pages', status: 'success', itemCount: _pages.length, sizeMb: bytes.length / (1024 * 1024));
       showToast(context, s.t('savedSuccessfully'));
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
@@ -469,6 +470,7 @@ class _ManagePagesPageState extends State<ManagePagesPage> {
       pill.dismiss();
       if (!mounted) return;
       setState(() => _busy = false);
+      IosAnalytics.featureComplete('manage_pages', status: 'failed', errorReason: 'save_failed', outputAction: 'none', itemCount: _pages.length);
       showToast(context, s.t('saveFailed'), warning: true);
     }
   }

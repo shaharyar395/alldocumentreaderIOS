@@ -8,15 +8,29 @@ import 'services/billing_service.dart';
 class ResumeGuard {
   DateTime? pausedAt;
   int _token = 0;
+  int _held = 0;
 
   void arm(AppSettings settings) {
     settings.suppressNextResume = true;
     final token = ++_token;
     Future<void>.delayed(const Duration(milliseconds: 900), () {
-      if (token == _token && pausedAt == null) {
+      if (token == _token && _held == 0 && pausedAt == null) {
         settings.suppressNextResume = false;
       }
     });
+  }
+
+  /// The store payment sheet can keep the app paused for a long time. Hold the
+  /// welcome-back page off until that sheet is gone, so it cannot pop a screen.
+  void hold(AppSettings settings) {
+    _held++;
+    _token++;
+    settings.suppressNextResume = true;
+  }
+
+  void release(AppSettings settings) {
+    if (_held > 0) _held--;
+    if (_held == 0) arm(settings);
   }
 }
 

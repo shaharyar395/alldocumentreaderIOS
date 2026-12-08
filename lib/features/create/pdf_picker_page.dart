@@ -195,6 +195,7 @@ class _PdfPickerPageState extends State<PdfPickerPage> {
 
   void _continue() {
     final picks = [for (final path in _selected) _picks[path]].whereType<PdfPick>().toList();
+    if (picks.isNotEmpty) _picked();
     Navigator.of(context).pop(picks);
   }
 

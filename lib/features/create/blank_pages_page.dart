@@ -264,7 +264,7 @@ class _BlankPagesPageState extends State<BlankPagesPage> {
       pill.dismiss();
       if (!mounted) return;
       if (entry == null) throw StateError('save');
-      IosAnalytics.converted('create', 'pdf');
+      IosAnalytics.converted('create', 'pdf', itemCount: _count, sizeMb: bytes.length / (1024 * 1024));
       IosAnalytics.left('create_pdf');
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
@@ -275,6 +275,7 @@ class _BlankPagesPageState extends State<BlankPagesPage> {
       pill.dismiss();
       if (!mounted) return;
       setState(() => _busy = false);
+      IosAnalytics.featureComplete('create_pdf', status: 'failed', errorReason: 'save_failed', outputAction: 'none', itemCount: _count);
       showToast(context, s.t('saveFailed'), warning: true);
     }
   }
@@ -291,7 +292,7 @@ class _BlankPagesPageState extends State<BlankPagesPage> {
   }
 
   void _pickStyle(BlankStyle style) {
-    if (widget.createMode) IosAnalytics.featureStep('create_pdf', step: 1, name: 'file_selected');
+    if (widget.createMode) IosAnalytics.featureStep('create_pdf', step: 1, name: 'template_chosen');
     setState(() => _style = style);
     final page = BlankStyle.values.indexOf(style);
     if (_pager.hasClients && (_pager.page ?? 0).round() != page) {

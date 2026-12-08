@@ -97,6 +97,10 @@ class AppleBilling {
   /// StoreKit transaction id from the last successful purchase. Never a purchase token.
   static String? lastTransactionId;
 
+  /// Store price of that purchase. A free trial still reports 0 as the amount collected.
+  static double? lastPrice;
+  static String? lastCurrency;
+
   static String _planOf(String productId) {
     final id = productId.toLowerCase();
     if (id.contains('year')) return 'yearly';
@@ -234,6 +238,8 @@ class AppleBilling {
       }
       lastError = null;
       lastTransactionId = fact.transactionId;
+      lastPrice = (result['price'] as num?)?.toDouble();
+      lastCurrency = (result['currencyCode'] as String?)?.trim();
       return PurchaseOutcome.success;
     });
   }
@@ -276,11 +282,16 @@ class AppleBilling {
           cachedExpiryMs: settings.premiumExpiryMs,
           now: now,
         );
-        await settings.setStorePremium(entitled: true, expiryMs: expiry, plan: _planOf(fact.productId));
+        await settings.setStorePremium(
+          entitled: true,
+          expiryMs: expiry,
+          plan: _planOf(fact.productId),
+          trial: fact.freeTrial,
+        );
       } else {
         final snap = await _loadSnapshot(sync: false);
         if (snap != null && (snap.storeAnswered || snap.facts.isNotEmpty)) {
-          await _applyResolution(_resolution(snap, now));
+          await _applyResolution(_resolution(snap, now), facts: snap.facts);
         } else {
           await _applyResolution(const PremiumResolution(entitled: false, expiryMs: 0, fromStore: true));
         }
@@ -291,6 +302,21 @@ class AppleBilling {
     } finally {
       _inFlight.remove(fact.transactionId);
     }
+  }
+
+  /// The entitled transaction with the latest end date is the one the user is in now.
+  bool _activeTrial(List<StoreKitFact> facts, int now) {
+    StoreKitFact? best;
+    var bestExpiry = -1;
+    for (final fact in facts) {
+      final decision = evaluateFact(fact, now: now, allowXcode: kDebugMode);
+      if (!decision.entitled) continue;
+      if (best == null || decision.expiryMs >= bestExpiry) {
+        best = fact;
+        bestExpiry = decision.expiryMs;
+      }
+    }
+    return best?.freeTrial ?? false;
   }
 
   PremiumResolution _resolution(_StoreSnapshot snap, int now) {
@@ -304,14 +330,20 @@ class AppleBilling {
     );
   }
 
-  Future<void> _applyResolution(PremiumResolution resolution) async {
+  Future<void> _applyResolution(PremiumResolution resolution, {List<StoreKitFact> facts = const []}) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
     if (resolution.entitled) {
       final expiry = persistableExpiry(
         grantedExpiryMs: resolution.expiryMs,
         cachedExpiryMs: settings.premiumExpiryMs,
-        now: DateTime.now().millisecondsSinceEpoch,
+        now: now,
       );
-      await settings.setStorePremium(entitled: true, expiryMs: expiry, plan: _planFromFacts());
+      await settings.setStorePremium(
+        entitled: true,
+        expiryMs: expiry,
+        plan: _planFromFacts(),
+        trial: resolution.fromStore ? _activeTrial(facts, now) : null,
+      );
       return;
     }
     if (settings.testPremiumActive) return;
@@ -336,7 +368,7 @@ class AppleBilling {
         ));
         return;
       }
-      await _applyResolution(_resolution(snap, now));
+      await _applyResolution(_resolution(snap, now), facts: snap.facts);
     });
   }
 
@@ -349,7 +381,7 @@ class AppleBilling {
       if (snap.syncError == 'cancelled') return RestoreOutcome.cancelled;
       if (!snap.storeAnswered && snap.facts.isEmpty) return RestoreOutcome.failed;
       final resolution = _resolution(snap, DateTime.now().millisecondsSinceEpoch);
-      await _applyResolution(resolution);
+      await _applyResolution(resolution, facts: snap.facts);
       if (!resolution.fromStore) return RestoreOutcome.failed;
       return resolution.entitled ? RestoreOutcome.restored : RestoreOutcome.none;
     });

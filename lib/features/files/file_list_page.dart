@@ -416,7 +416,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                     ),
                   ],
                 ),
-              const BannerSlot(unit: 2),
+              const BannerSlot(unit: 2, placement: 'file_list_banner'),
             ],
           ),
         ),

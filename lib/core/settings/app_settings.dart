@@ -42,6 +42,9 @@ class AppSettings extends ChangeNotifier {
 
   /// none, yearly, monthly, or pro. Free accounts stay on none.
   String subscriptionPlan = 'none';
+
+  /// The current StoreKit period is the yearly or monthly free trial.
+  bool subscriptionTrial = false;
   ScanCrop scanCrop = ScanCrop.ask;
   bool coachSeen = false;
   bool discoverSeen = false;
@@ -102,13 +105,16 @@ class AppSettings extends ChangeNotifier {
     settings.premiumExpiryMs = prefs.getInt('premium_expiry_ms') ?? 0;
     settings.appAccountToken = prefs.getString('app_account_token') ?? '';
     settings.subscriptionPlan = prefs.getString('subscription_plan') ?? 'none';
+    settings.subscriptionTrial = prefs.getBool('subscription_trial') ?? false;
     if (settings.premium &&
         settings.premiumExpiryMs > 0 &&
         settings.premiumExpiryMs <= DateTime.now().millisecondsSinceEpoch &&
         !settings.testPremiumActive) {
       // the verified paid period (or grace period) is over: Premium off until the store says otherwise
       settings.premium = false;
+      settings.subscriptionTrial = false;
       await prefs.setBool('premium', false);
+      await prefs.setBool('subscription_trial', false);
     }
     settings.scanCrop = _crop(prefs.getString('scanCrop'));
     settings.coachSeen = prefs.getBool('coachSeen') ?? false;
@@ -249,18 +255,30 @@ class AppSettings extends ChangeNotifier {
 
   /// Premium from a StoreKit-verified subscription ([expiryMs] = end of the paid / grace
   /// period), or off when StoreKit says it is not entitled.
-  Future<void> setStorePremium({required bool entitled, required int expiryMs, String? plan}) async {
+  Future<void> setStorePremium({required bool entitled, required int expiryMs, String? plan, bool? trial}) async {
+    final planBefore = subscriptionPlan;
+    final trialBefore = subscriptionTrial;
+    final expiryBefore = premiumExpiryMs;
+    final premiumBefore = premium;
     premiumExpiryMs = entitled ? expiryMs : 0;
     await _prefs?.setInt('premium_expiry_ms', premiumExpiryMs);
     if (!entitled) {
       subscriptionPlan = 'none';
-    } else if (plan != null && plan.isNotEmpty) {
-      subscriptionPlan = plan;
-    } else if (subscriptionPlan == 'none') {
-      subscriptionPlan = 'pro';
+      subscriptionTrial = false;
+    } else {
+      if (plan != null && plan.isNotEmpty) {
+        subscriptionPlan = plan;
+      } else if (subscriptionPlan == 'none') {
+        subscriptionPlan = 'pro';
+      }
+      if (trial != null) subscriptionTrial = trial;
     }
     await _prefs?.setString('subscription_plan', subscriptionPlan);
+    await _prefs?.setBool('subscription_trial', subscriptionTrial);
     await setPremium(entitled, fromStore: entitled);
+    final accessChanged = premium != premiumBefore;
+    final detailChanged = planBefore != subscriptionPlan || trialBefore != subscriptionTrial || expiryBefore != premiumExpiryMs;
+    if (!accessChanged && detailChanged) notifyListeners();
   }
 
   /// The verified paid / grace period ended while the app was running (offline): Premium off.

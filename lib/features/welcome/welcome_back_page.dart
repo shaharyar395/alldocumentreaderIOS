@@ -26,7 +26,7 @@ class _WelcomeBackPageState extends State<WelcomeBackPage> {
       if (!mounted) return;
       // The ad covers this screen. After it closes, paint this screen, then leave with no fade
       // so the phone's home screen does not show through.
-      await AppScope.of(context).ads.showAppOpen(wait: const Duration(seconds: 8));
+      await AppScope.of(context).ads.showAppOpen(wait: const Duration(seconds: 8), placement: 'welcome_back');
       if (!mounted) return;
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;

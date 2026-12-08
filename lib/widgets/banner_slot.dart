@@ -12,15 +12,18 @@ import '../services/ios_analytics.dart';
 import '../services/ios_growth.dart';
 
 class BannerSlot extends StatefulWidget {
-  const BannerSlot({super.key, this.reserveSpace = false, this.unit = 1});
+  const BannerSlot({super.key, this.reserveSpace = false, this.unit = 1, this.placement = 'screen_banner'});
 
   /// Keeps the banner's place with "Loading ad…" until the ad arrives (Language screen); the
   /// space goes away only if no ad comes. Never shown for Premium.
   final bool reserveSpace;
 
   /// 1 is the home banner. 2 is the banner on reader, lists, and tool screens.
-  /// Both request this app's one production banner unit.
+  /// Both request the one banner unit for this install (demo off the store, production on it).
   final int unit;
+
+  /// The screen slot that asked for this banner.
+  final String placement;
 
   @override
   State<BannerSlot> createState() => _BannerSlotState();
@@ -96,6 +99,8 @@ class _BannerSlotState extends State<BannerSlot> {
       if (waited && mounted && ticket == _ticket) setState(() {});
       return;
     }
+    await AdUnits.resolve();
+    if (!mounted || ticket != _ticket) return;
     final size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(width);
     if (!mounted || ticket != _ticket) return;
     if (size == null) {
@@ -112,7 +117,7 @@ class _BannerSlotState extends State<BannerSlot> {
       listener: BannerAdListener(
         onAdImpression: (_) {
           IosGrowth.adImpression(format: 'banner');
-          IosAnalytics.adShown('banner', placement: 'banner');
+          IosAnalytics.adShown('banner', placement: widget.placement);
         },
         onPaidEvent: (ad, micros, precision, currency) {
           IosGrowth.adRevenue(micros / 1000000.0, currency);
@@ -132,6 +137,7 @@ class _BannerSlotState extends State<BannerSlot> {
         },
         onAdFailedToLoad: (failed, error) {
           debugPrint('banner: ${error.message}');
+          IosAnalytics.adShown('banner', status: 'not_ready', placement: widget.placement, error: error.code == 3 ? 'no_fill' : '${error.code}');
           final current = identical(_ad, failed);
           if (current) _ad = null;
           AppScope.of(context).ads.noteLoadError(error);

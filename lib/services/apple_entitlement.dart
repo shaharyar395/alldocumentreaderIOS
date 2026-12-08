@@ -22,6 +22,7 @@ class StoreKitFact {
     this.inCurrentEntitlements = false,
     this.environment = '',
     this.willAutoRenew = true,
+    this.offerDiscount = '',
   });
 
   /// True only when Swift passed a StoreKit `.verified` transaction.
@@ -50,6 +51,11 @@ class StoreKitFact {
   /// False after the user cancels auto-renew. The paid period still counts.
   final bool willAutoRenew;
 
+  /// StoreKit `offerDiscountType` for this transaction. Empty once the intro offer has ended.
+  final String offerDiscount;
+
+  bool get freeTrial => offerDiscount == 'FREE_TRIAL';
+
   factory StoreKitFact.fromMap(Map<Object?, Object?> map, {bool inCurrentEntitlements = false}) {
     return StoreKitFact(
       verified: map['verified'] == true,
@@ -64,6 +70,7 @@ class StoreKitFact {
       inCurrentEntitlements: inCurrentEntitlements || map['inCurrentEntitlements'] == true,
       environment: map['environment'] as String? ?? '',
       willAutoRenew: map['willAutoRenew'] is bool ? map['willAutoRenew'] as bool : true,
+      offerDiscount: map['offerDiscountType'] as String? ?? '',
     );
   }
 }

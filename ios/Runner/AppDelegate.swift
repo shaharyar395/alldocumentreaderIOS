@@ -319,8 +319,9 @@ import WidgetKit
         let args = call.arguments as? [String: Any]
         let path = args?["path"] as? String ?? ""
         let index = (args?["index"] as? NSNumber)?.intValue ?? 0
+        let invert = args?["invert"] as? Bool ?? false
         DispatchQueue.global(qos: .userInitiated).async {
-          let rendered = PlatformBridge.renderPdfPage(path: path, index: index)
+          let rendered = PlatformBridge.renderPdfPage(path: path, index: index, invert: invert)
           DispatchQueue.main.async {
             if let rendered {
               result(rendered)
@@ -369,11 +370,25 @@ enum PlatformBridge {
     return document.pageCount
   }
 
+  /// Kept so the next page of the same file does not open the PDF again.
+  private static var drawnPdfPath = ""
+  private static var drawnPdf: PDFDocument?
+
   /// One PDF page as a JPEG, the same way Android's PdfRenderer draws it for PDF → Word:
   /// the page the user sees, scaled up to 1.25 and at most 1200 px on the long side.
-  static func renderPdfPage(path: String, index: Int) -> [String: Any]? {
-    guard let document = PDFDocument(url: URL(fileURLWithPath: path)), !document.isLocked,
-          index >= 0, index < document.pageCount, let page = document.page(at: index) else { return nil }
+  /// [invert] keeps the reader's colour inversion in the saved file.
+  static func renderPdfPage(path: String, index: Int, invert: Bool = false) -> [String: Any]? {
+    let document: PDFDocument
+    if drawnPdfPath == path, let cached = drawnPdf {
+      document = cached
+    } else if let opened = PDFDocument(url: URL(fileURLWithPath: path)) {
+      drawnPdf = opened
+      drawnPdfPath = path
+      document = opened
+    } else {
+      return nil
+    }
+    guard !document.isLocked, index >= 0, index < document.pageCount, let page = document.page(at: index) else { return nil }
     let box: PDFDisplayBox = page.bounds(for: .cropBox).isEmpty ? .mediaBox : .cropBox
     let bounds = page.bounds(for: box)
     let turned = page.rotation == 90 || page.rotation == 270
@@ -382,13 +397,28 @@ enum PlatformBridge {
     guard pageW > 1, pageH > 1 else { return nil }
     let scale = min(1.25, 1200 / max(pageW, pageH))
     let pixels = CGSize(width: max(1, pageW * scale), height: max(1, pageH * scale))
-    let image = page.thumbnail(of: pixels, for: box)
+    let drawn = page.thumbnail(of: pixels, for: box)
+    let image = invert ? invertedPage(drawn) : drawn
     guard let jpeg = image.jpegData(compressionQuality: 0.72) else { return nil }
     return [
       "jpeg": FlutterStandardTypedData(bytes: jpeg),
       "width": pageW,
       "height": pageH,
     ]
+  }
+
+  /// Difference-blend with white flips the page colours and leaves the picture opaque.
+  private static func invertedPage(_ image: UIImage) -> UIImage {
+    let format = UIGraphicsImageRendererFormat()
+    format.opaque = true
+    format.scale = image.scale
+    let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+    return renderer.image { ctx in
+      image.draw(in: CGRect(origin: .zero, size: image.size))
+      ctx.cgContext.setBlendMode(.difference)
+      ctx.cgContext.setFillColor(UIColor.white.cgColor)
+      ctx.cgContext.fill(CGRect(origin: .zero, size: image.size))
+    }
   }
 
   /// Builds a new PDF at `output` from `pages` ({"src": path, "index": 0-based, "rotate": degrees}).
@@ -1542,6 +1572,7 @@ final class IAPStore {
       "revoked": t.revocationDate != nil,
       "upgraded": t.isUpgraded,
       "environment": environment,
+      "offerDiscountType": Self.offerDiscount(from: result.jwsRepresentation),
     ]
   }
 
@@ -1622,6 +1653,8 @@ final class IAPStore {
           waiting[t.id] = t
           var out = payload(verification, t, via: "purchase")
           out["status"] = "success"
+          out["price"] = NSDecimalNumber(decimal: product.price).doubleValue
+          out["currencyCode"] = product.priceFormatStyle.currencyCode
           if let detail = await subscriptionDetail(for: product, transactionId: t.id) {
             out["state"] = detail.state
             if detail.graceExpiresMs > 0 { out["graceExpiresMs"] = detail.graceExpiresMs }
@@ -1840,17 +1873,26 @@ final class IAPStore {
     }
   }
 
+  /// `FREE_TRIAL`, `PAY_AS_YOU_GO`, or `PAY_UP_FRONT` when this transaction is an intro offer.
+  private static func offerDiscount(from jws: String) -> String {
+    guard let object = decodedPayload(from: jws) else { return "" }
+    return object["offerDiscountType"] as? String ?? ""
+  }
+
   /// Bundle id inside a JWS StoreKit has already verified. Empty when the payload cannot be read.
   private static func bundleId(from jws: String) -> String {
+    return decodedPayload(from: jws)?["bundleId"] as? String ?? ""
+  }
+
+  private static func decodedPayload(from jws: String) -> [String: Any]? {
     let parts = jws.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count >= 2 else { return "" }
+    guard parts.count >= 2 else { return nil }
     var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     let remainder = payload.count % 4
     if remainder > 0 { payload += String(repeating: "=", count: 4 - remainder) }
     guard let data = Data(base64Encoded: payload),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let id = object["bundleId"] as? String else { return "" }
-    return id
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    return object
   }
 }
 

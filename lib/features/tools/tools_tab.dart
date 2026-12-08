@@ -91,6 +91,7 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
     ];
 
     Future<void> run(_Tool tool) async {
+      IosAnalytics.select(tool.key, contentType: 'card', screen: 'tools');
       IosAnalytics.featureStart(tool.key, source: 'tools');
       if (tool.needsAccess && !await ensureAccess(context)) return;
       if (!context.mounted) return;
@@ -290,6 +291,7 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
                       tooltip: s.t('getPremium'),
                       onTap: () {
                         IosAnalytics.select('premium', screen: 'tools', feature: 'premium');
+                        IosAnalytics.paywallFrom('tools_crown');
                         Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const PremiumPage()));
                       },
                     ),

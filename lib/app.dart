@@ -206,6 +206,7 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
       return;
     }
     if (state != AppLifecycleState.resumed) return;
+    IosAnalytics.resumeApp();
     if (!ads.fullScreenActive) unawaited(LocalReminders.onRealOpen());
     if (guard.pausedAt != null) unawaited(AppScope.of(context).billing.onResume());
     final paused = guard.pausedAt;

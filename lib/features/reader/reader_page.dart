@@ -191,7 +191,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_entry.kind == DocKind.image) return;
     WidgetsBinding.instance.addObserver(this);
     _paged.addListener(_onPageChanged);
-    IosAnalytics.select('file_open', contentType: 'card', selectionValue: _entry.kind.name, feature: 'documents');
     _load(scope.library.fileOf(_entry));
   }
 
@@ -895,10 +894,19 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   // ------------------------------------------------------------------ actions
 
-  Future<void> _convert() async {
-    IosAnalytics.featureStart('convert', source: 'viewer');
+  Future<void> _convert({bool feature = true}) async {
+    final tool = switch (_entry.kind) {
+      DocKind.pdf => 'pdf_to_word',
+      DocKind.ppt => 'ppt_to_pdf',
+      DocKind.excel => 'excel_to_pdf',
+      DocKind.txt => 'txt_to_pdf',
+      DocKind.image => 'image_to_pdf',
+      _ => 'word_to_pdf',
+    };
+    IosAnalytics.rememberAction('btn_convert');
+    if (feature) IosAnalytics.featureStart(tool, source: _viewer);
     if (_isPdf) {
-      await convertPdfToWord(context, entry: _entry, honorCooldown: false);
+      await convertPdfToWord(context, entry: _entry, honorCooldown: false, invert: _inverted);
       return;
     }
     if (_convertProgress != null && _converted == null) return;
@@ -911,12 +919,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _converted = null;
     });
     DocEntry? saved;
+    var sizeMb = 0.0;
     try {
       Uint8List bytes;
       try {
         bytes = await viewOfficeToPdf(
           path,
           slides: _entry.kind == DocKind.ppt,
+          invert: _inverted,
           onProgress: (progress) {
             if (mounted) setState(() => _convertProgress = progress.clamp(0.0, 1.0));
           },
@@ -931,16 +941,20 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       }
       final dot = name.lastIndexOf('.');
       final stem = dot > 0 ? name.substring(0, dot) : name;
+      sizeMb = bytes.length / (1024 * 1024);
       saved = await library.importBytes(bytes, name: '$stem.pdf', folder: 'convert');
     } catch (_) {
       saved = null;
     }
     if (!mounted) return;
     if (saved == null) {
+      if (feature) IosAnalytics.featureComplete(tool, status: 'failed', errorReason: 'convert_failed', outputAction: 'none');
+      IosAnalytics.appError(tool, 'convert_failed');
       setState(() => _convertProgress = null);
       showToast(context, s.t('convertFailed'));
       return;
     }
+    if (feature) IosAnalytics.featureComplete(tool, status: 'success', sizeMb: sizeMb);
     setState(() {
       _convertProgress = 1;
       _converted = saved;
@@ -962,6 +976,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   Future<void> _print() async {
+    IosAnalytics.featureStart('print_pdf', source: _viewer);
     final scope = AppScope.of(context);
     final file = scope.library.fileOf(_entry);
     final name = _entry.name;
@@ -969,6 +984,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     // the system print screen is not "leaving the app": no Welcome back after it
     scope.guard.arm(scope.settings);
     await Printing.layoutPdf(onLayout: (_) async => bytes, name: name);
+    IosAnalytics.featureComplete('print_pdf', status: 'success', outputAction: 'none', sizeMb: bytes.length / (1024 * 1024));
   }
 
   Future<void> _menu() {
@@ -979,33 +995,76 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       onDeleted: () {
         if (mounted) Navigator.of(context).pop();
       },
-      onPages: isPdf ? () => openManagePages(context, entry: _entry) : null,
+      onPages: isPdf
+          ? () {
+              IosAnalytics.featureStart('manage_pages', source: _viewer);
+              openManagePages(context, entry: _entry);
+            }
+          : null,
       onPrint: isPdf ? _print : null,
-      onMerge: isPdf ? () => openMerge(context, entry: _entry) : null,
-      onSplit: isPdf ? () => openSplit(context, entry: _entry) : null,
+      onMerge: isPdf
+          ? () {
+              IosAnalytics.featureStart('merge_pdf', source: _viewer);
+              openMerge(context, entry: _entry);
+            }
+          : null,
+      onSplit: isPdf
+          ? () {
+              IosAnalytics.featureStart('split_pdf', source: _viewer);
+              openSplit(context, entry: _entry);
+            }
+          : null,
     );
   }
 
-  /// Word, TXT and PowerPoint become a PDF first (the same conversion as the toolbar), then the
-  /// PDF editor opens on that file. A PDF that was already converted is edited directly.
+  /// The pen is shown for PDF and for Word, Excel, PowerPoint and TXT.
   bool get _canEditHere =>
-      _isPdf || _entry.kind == DocKind.word || _entry.kind == DocKind.ppt || _entry.kind == DocKind.txt;
+      _isPdf || _entry.kind == DocKind.word || _entry.kind == DocKind.excel || _entry.kind == DocKind.ppt || _entry.kind == DocKind.txt;
 
-  Future<void> _editConverted() async {
-    if (_converted == null) await _convert();
-    final entry = _converted;
-    if (!mounted || entry == null) return;
-    final page = _paged.page;
-    _closeBanner();
-    await openMarkup(context, entry: entry, tool: MarkTool.none, page: page);
+  /// Pages already on screen. Excel has no laid-out pages, so each sheet becomes one page of its cells.
+  List<DocPage> _pagesForEditor() {
+    if (_pages.isNotEmpty) return _pages;
+    if (_sheets.isEmpty) return const [];
+    return [for (final sheet in _sheets) _sheetPage(sheet)];
   }
 
-  /// The red pen: like the native viewer, the PDF editor opens straight at the page on screen
-  /// (no tool chosen yet); after a save the reader shows the new pages at the same place.
-  /// Shown for PDFs and for Word / TXT / PowerPoint in both continuous and Horizontal view.
+  DocPage _sheetPage(SheetData sheet) {
+    const rowH = 22.0;
+    const width = 720.0;
+    final lastRow = sheet.maxRow < 0 ? -1 : (sheet.maxRow > 80 ? 80 : sheet.maxRow);
+    final lastCol = sheet.maxCol < 0 ? -1 : (sheet.maxCol > 8 ? 8 : sheet.maxCol);
+    final lines = <String>[];
+    if (sheet.name.isNotEmpty) lines.add(sheet.name);
+    for (var row = 0; row <= lastRow; row++) {
+      final parts = <String>[];
+      for (var col = 0; col <= lastCol; col++) {
+        final value = sheet.cell(row, col);
+        if (value.isNotEmpty) parts.add(value);
+      }
+      if (parts.isNotEmpty) lines.add(parts.join('   '));
+    }
+    if (lines.isEmpty) lines.add(sheet.name.isEmpty ? 'Sheet' : sheet.name);
+    final page = DocPage(width, 32 + lines.length * rowH);
+    var y = 16.0;
+    for (final line in lines) {
+      page.items.add(TextItem(Rect.fromLTWH(16, y, width - 32, rowH), [OfficeRun(line, size: 12)]));
+      y += rowH;
+    }
+    return page;
+  }
+
+  /// The red pen opens the editor on the file already on screen. PDF stays a PDF. Word, Excel,
+  /// PowerPoint and TXT open in that same format, without converting first.
   Future<void> _pdfTools() async {
+    IosAnalytics.featureStart('pdf_edit', source: _viewer);
     if (!_isPdf) {
-      await _editConverted();
+      final pages = _pagesForEditor();
+      if (pages.isEmpty) {
+        showToast(context, S.of(context).t('convertFailed'), warning: true);
+        return;
+      }
+      final page = _sheets.isNotEmpty ? _sheet : _paged.page;
+      await openMarkup(context, entry: _entry, tool: MarkTool.none, page: page, officePages: pages);
       return;
     }
     final page = _paged.page;
@@ -1664,7 +1723,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  const BannerSlot(unit: 2),
+                  const BannerSlot(unit: 2, placement: 'reader_banner'),
                 ],
               ),
             ),

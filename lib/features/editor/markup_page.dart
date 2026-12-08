@@ -18,6 +18,8 @@ import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
 import '../../native/native_shapes.dart';
 import '../../services/image_ops.dart';
+import '../../services/page_pdf.dart';
+import '../reader/doc_pages.dart';
 import '../../services/ios_analytics.dart';
 import '../../services/pdf_rewrite.dart';
 import '../../services/pdf_tools.dart';
@@ -454,7 +456,7 @@ void _drawSelection(Canvas canvas, _Item item, double w) {
 /// PDF, shows "Saved successfully" and stays open; "i" shows the animated how-to.
 /// Pops with true when the PDF was saved at least once.
 class MarkupPage extends StatefulWidget {
-  const MarkupPage({super.key, required this.entry, required this.tool, this.page = 0});
+  const MarkupPage({super.key, required this.entry, required this.tool, this.page = 0, this.officePages});
 
   final DocEntry entry;
   final MarkTool tool;
@@ -462,12 +464,18 @@ class MarkupPage extends StatefulWidget {
   /// 0-based page shown first (the reader's current page).
   final int page;
 
+  /// Word, Excel, PowerPoint or TXT pages already on screen. The editor draws these
+  /// instead of converting the file to PDF first.
+  final List<DocPage>? officePages;
+
   @override
   State<MarkupPage> createState() => _MarkupPageState();
 }
 
 class _MarkupPageState extends State<MarkupPage> {
   String _path = '';
+  bool _booted = false;
+  bool _officeMode = false;
   PdfPages? _pdf;
   int _docGen = 0;
   int _count = 0;
@@ -530,8 +538,10 @@ class _MarkupPageState extends State<MarkupPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_path.isNotEmpty) return;
-    _path = AppScope.of(context).library.fileOf(widget.entry).path;
+    if (_booted) return;
+    _booted = true;
+    _officeMode = widget.officePages != null && widget.officePages!.isNotEmpty;
+    if (!_officeMode) _path = AppScope.of(context).library.fileOf(widget.entry).path;
     _annTool = switch (widget.tool) {
       MarkTool.highlight => _Tool.highlight,
       MarkTool.underline => _Tool.underline,
@@ -571,7 +581,23 @@ class _MarkupPageState extends State<MarkupPage> {
     _loadLines(initial: initial);
   }
 
+  double _aspect(int page) {
+    final pages = widget.officePages;
+    if (_officeMode && pages != null && page >= 0 && page < pages.length && pages[page].width > 0) {
+      return pages[page].height / pages[page].width;
+    }
+    return _pdf?.aspectOf(page) ?? 1.414;
+  }
+
   Future<bool> _openDoc() async {
+    final pages = widget.officePages;
+    if (_officeMode && pages != null && pages.isNotEmpty) {
+      setState(() {
+        _count = pages.length;
+        _docGen++;
+      });
+      return true;
+    }
     final pdf = PdfPages(_path);
     try {
       await pdf.open();
@@ -619,13 +645,12 @@ class _MarkupPageState extends State<MarkupPage> {
   }
 
   double _offsetOfPage(int page) {
-    final pdf = _pdf;
     final view = _viewportKey.currentContext?.findRenderObject();
-    if (pdf == null || view is! RenderBox || !view.hasSize) return 0;
+    if (view is! RenderBox || !view.hasSize) return 0;
     final w = view.size.width;
     var offset = 12.0;
     for (var i = 0; i < page; i++) {
-      offset += 12 + w * pdf.aspectOf(i);
+      offset += 12 + w * _aspect(i);
     }
     return offset;
   }
@@ -639,11 +664,16 @@ class _MarkupPageState extends State<MarkupPage> {
   Future<void> _loadLines({_Panel initial = _Panel.none}) async {
     _linesLoaded = false;
     List<List<PdfTextLine>>? found;
-    try {
-      final bytes = await File(_path).readAsBytes();
-      found = await _readLinesIsolated(bytes);
-    } catch (_) {
-      found = null;
+    final office = widget.officePages;
+    if (_officeMode && office != null) {
+      found = [for (final page in office) _officeLines(page)];
+    } else {
+      try {
+        final bytes = await File(_path).readAsBytes();
+        found = await _readLinesIsolated(bytes);
+      } catch (_) {
+        found = null;
+      }
     }
     if (!mounted) return;
     setState(() {
@@ -685,9 +715,9 @@ class _MarkupPageState extends State<MarkupPage> {
   /// Text lines still editable: the ones not covered by an edited-text box (undo brings them back).
   List<_Line> _linesOf(int page) {
     final raw = _rawLines;
-    final pdf = _pdf;
-    if (raw == null || pdf == null || page >= raw.length) return const [];
-    final a = pdf.aspectOf(page);
+    if (raw == null || page >= raw.length) return const [];
+    if (!_officeMode && _pdf == null) return const [];
+    final a = _aspect(page);
     final all = [
       for (final line in raw[page]) _Line(line.readable ? line.text : '', Rect.fromLTRB(line.left, line.top * a, line.right, line.bottom * a), line.size * a),
     ];
@@ -807,7 +837,7 @@ class _MarkupPageState extends State<MarkupPage> {
 
   /// Middle of the part of [page] that is on screen, in page-width units.
   double _visibleCentreY(int page) {
-    final aspect = _pdf?.aspectOf(page) ?? 1.414;
+    final aspect = _aspect(page);
     final rect = _layerRect(page);
     final view = _box(_viewportKey);
     if (rect == null || view == null || rect.width <= 0) return aspect / 2;
@@ -1431,7 +1461,9 @@ class _MarkupPageState extends State<MarkupPage> {
     _bump();
     final state = _snapshot();
     var ok = false;
+    var sizeMb = 0.0;
     try {
+      if (_officeMode) await _materializeOffice();
       await _sizesJob;
       final pdf = _pdf;
       if (pdf == null) throw StateError('closed');
@@ -1444,6 +1476,7 @@ class _MarkupPageState extends State<MarkupPage> {
       // the viewer must let go of the file before it is replaced
       await _detachDoc()?.close();
       await File(_path).writeAsBytes(bytes, flush: true);
+      sizeMb = bytes.length / (1024 * 1024);
       ok = true;
     } catch (_) {
       ok = false;
@@ -1453,6 +1486,7 @@ class _MarkupPageState extends State<MarkupPage> {
       if (_pdf == null) await _openDoc();
       if (!mounted) return;
       setState(() => _saving = false);
+      IosAnalytics.featureComplete('pdf_edit', status: 'failed', errorReason: 'save_failed', outputAction: 'none');
       showToast(context, s.t('saveFailed'), warning: true);
       return;
     }
@@ -1468,6 +1502,7 @@ class _MarkupPageState extends State<MarkupPage> {
     setState(() => _saving = false);
     _openPanel(_Panel.none);
     _loadLines();
+    IosAnalytics.featureComplete('pdf_edit', status: 'success', sizeMb: sizeMb);
     showTopPill(context, s.t('savedSuccessfully'), icon: ND.icCheckCircleOutline, topMargin: 60, decoration: NS.bgTopPill(context));
     await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
   }
@@ -1727,10 +1762,11 @@ class _MarkupPageState extends State<MarkupPage> {
   /// rvPages: every page full width, 12dp above and below the list, 6dp around each page.
   Widget _pages(NC nc) {
     final pdf = _pdf;
+    final office = _officeMode;
     return Stack(
       key: _viewportKey,
       children: [
-        if (pdf == null)
+        if (pdf == null && !office)
           Center(child: SizedBox(width: 36, height: 36, child: CircularProgressIndicator(color: nc.primary)))
         else
           NotificationListener<ScrollStartNotification>(
@@ -1743,13 +1779,92 @@ class _MarkupPageState extends State<MarkupPage> {
               controller: _scroll,
               padding: const EdgeInsets.symmetric(vertical: 12),
               itemCount: _count,
-              itemBuilder: (context, index) => _pageRow(pdf, index),
+              itemBuilder: (context, index) => office ? _officeRow(index) : _pageRow(pdf!, index),
             ),
           ),
         Positioned.fill(
           child: IgnorePointer(child: CustomPaint(painter: _LiftPainter(this, _repaint))),
         ),
       ],
+    );
+  }
+
+  List<PdfTextLine> _officeLines(DocPage page) {
+    if (page.width <= 0 || page.height <= 0) return const [];
+    final lines = <PdfTextLine>[];
+    for (final item in page.items) {
+      if (item is! TextItem || item.decor || item.text.trim().isEmpty) continue;
+      final size = item.rect.height / page.height;
+      lines.add(PdfTextLine(
+        item.text,
+        item.rect.left / page.width,
+        item.rect.top / page.height,
+        item.rect.right / page.width,
+        item.rect.bottom / page.height,
+        size < 0.01 ? 0.02 : size,
+      ));
+    }
+    return lines;
+  }
+
+  /// The original pages become a PDF only when the person saves an edit, so opening stays on this file.
+  Future<void> _materializeOffice() async {
+    final pages = widget.officePages;
+    if (pages == null || pages.isEmpty) throw StateError('closed');
+    final library = AppScope.of(context).library;
+    final bytes = await docPagesToPdf(pages);
+    final name = widget.entry.name;
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final saved = await library.importBytes(
+      bytes,
+      name: '${stem.isEmpty ? 'Document' : stem}.pdf',
+      folder: 'convert',
+    );
+    if (saved == null) throw StateError('save');
+    _officeMode = false;
+    _path = library.fileOf(saved).path;
+    if (!await _openDoc()) throw StateError('closed');
+  }
+
+  Widget _officeRow(int index) {
+    final pages = widget.officePages;
+    if (pages == null || index >= pages.length) return const SizedBox.shrink();
+    final page = pages[index];
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          return SizedBox(
+            width: w,
+            height: w * _aspect(index),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(child: DocPageView(page: page)),
+                Positioned.fill(
+                  child: RawGestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    gestures: {
+                      _LayerRecognizer: GestureRecognizerFactoryWithHandlers<_LayerRecognizer>(
+                        _LayerRecognizer.new,
+                        (recognizer) => recognizer
+                          ..host = this
+                          ..page = index,
+                      ),
+                    },
+                    child: SizedBox.expand(
+                      key: _layerKeys.putIfAbsent(index, GlobalKey.new),
+                      child: CustomPaint(painter: _LayerPainter(this, index, _repaint)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 

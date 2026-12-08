@@ -24,6 +24,9 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
   final _controller = PageController();
   int _index = 0;
   bool _finishing = false;
+  bool _fromButton = false;
+
+  static const _panels = ['feature_intro_1', 'feature_intro_2', 'feature_intro_3'];
 
   /// Small entrance animation of the page that becomes visible (phone 450 ms, title 400 ms
   /// after 120 ms). The first page starts finished, like the Android app.
@@ -33,7 +36,7 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
   void initState() {
     super.initState();
     IosAnalytics.activate('onboarding', {'entry_method': 'cold_start'});
-    IosAnalytics.tutorialBegin();
+    IosAnalytics.tutorialBegin(type: 'first_launch_intro');
   }
 
   @override
@@ -44,14 +47,15 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
     super.dispose();
   }
 
+  void _leave(int index, String action) {
+    IosAnalytics.onboardingStep(step: index + 2, name: _panels[index], action: action);
+  }
+
   Future<void> _next() async {
-    IosAnalytics.onboardingStep(
-      step: _index + 2,
-      name: 'intro_${_index + 1}',
-      action: _index < _pageCount - 1 ? 'next_clicked' : 'completed',
-    );
+    _leave(_index, 'next_clicked');
     if (_index >= _pageCount - 1) IosAnalytics.tutorialComplete();
     if (_index < _pageCount - 1) {
+      _fromButton = true;
       await _controller.nextPage(duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
       return;
     }
@@ -81,7 +85,11 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
                 controller: _controller,
                 itemCount: _pageCount,
                 onPageChanged: (value) {
-                  IosAnalytics.onboardingStep(step: value + 2, name: 'intro_${value + 1}', action: 'next_clicked');
+                  if (_fromButton) {
+                    _fromButton = false;
+                  } else {
+                    _leave(_index, 'swiped');
+                  }
                   setState(() => _index = value);
                   _enter.forward(from: 0);
                 },

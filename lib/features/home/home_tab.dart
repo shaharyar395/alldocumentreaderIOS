@@ -305,12 +305,13 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
   Future<void> _openCategory(_Tile tile) async {
     final scope = AppScope.of(context);
     final title = tile.kind == null && !tile.directories ? S.of(context).t('homeAllFilesTitle') : tile.label;
-    final shown = await scope.ads.showInterstitial(force: true, untilClosed: true, honorCooldown: true);
+    final shown = await scope.ads.showInterstitial(force: true, untilClosed: true, honorCooldown: true, placement: 'open_file_type');
     if (!mounted) return;
     final Widget page = tile.directories ? const DirectoriesPage() : FileListPage(title: title, kind: tile.kind);
     final done = Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
     if (shown && !scope.ads.premiumOfferedThisRun && !scope.settings.premium) {
       scope.ads.premiumOfferedThisRun = true;
+      IosAnalytics.paywallFrom('open_file_type');
       unawaited(Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const PremiumPage())));
     }
     await done;
@@ -483,6 +484,7 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
                   tooltip: s.t('getPremium'),
                   onTap: () {
                     IosAnalytics.select('premium', screen: 'all_files', feature: 'premium');
+                    IosAnalytics.paywallFrom('home_crown');
                     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const PremiumPage()));
                   },
                 ),

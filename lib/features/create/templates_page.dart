@@ -38,7 +38,6 @@ Future<void> openTemplateEditor(BuildContext context, String id) async {
     }
   }
   if (!context.mounted) return;
-  IosAnalytics.featureStart('templates', source: 'templates');
   IosAnalytics.select(template.id, contentType: 'card', selectionValue: template.category.name, screen: 'templates', feature: 'templates');
   final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => TemplateEditorPage(template: template)));
   if (saved == true && context.mounted) showToast(context, S.of(context).t('savedSuccessfully'));

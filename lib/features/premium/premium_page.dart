@@ -53,6 +53,7 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
   Timer? _readyTimer;
   bool _premiumAtStart = false;
   bool _started = false;
+  bool _left = false;
 
   @override
   void initState() {
@@ -127,7 +128,12 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
     final prices = PlanPrices.of(s, scope.billing);
     final continueLabel = manage ? s.t('manageSubscriptions') : s.t('continueAction');
     final top = MediaQuery.paddingOf(context).top;
-    return NativeLightStatusBar(
+    return PopScope(
+      canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _left = true;
+      },
+      child: NativeLightStatusBar(
       child: Scaffold(
         backgroundColor: const Color(0xFF1F2933),
         body: Stack(
@@ -188,7 +194,7 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
                   PaywallRevealClose(
                     delay: Duration(milliseconds: 3000 + (_premiumAtStart ? 0 : _readyMs)),
                     tooltip: s.t('cancel'),
-                    onTap: () => Navigator.maybePop(context),
+                    onTap: _leave,
                   ),
                   const Spacer(),
                   Padding(
@@ -213,7 +219,20 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
           ],
         ),
       ),
+      ),
     );
+  }
+
+  /// One pop back to the screen that opened this page. A second pop, from the
+  /// purchase finishing and Back at the same time, would remove the app itself.
+  void _leave() {
+    if (_left || _busy || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+    final navigator = Navigator.of(context);
+    if (!navigator.canPop()) return;
+    _left = true;
+    navigator.pop();
   }
 
   Widget _scrollContent(BuildContext context, S s, bool premium) {
@@ -675,7 +694,7 @@ class _PremiumPageState extends State<PremiumPage> with TickerProviderStateMixin
     setState(() => _busy = false);
     if (ok) {
       showToast(context, s.t('premiumWelcome'));
-      Navigator.pop(context);
+      _leave();
     }
     // Stay on Get Premium. A cancelled or failed StoreKit sheet does not open the old
     // "Start Free Trial" screen (same as the Android app).
