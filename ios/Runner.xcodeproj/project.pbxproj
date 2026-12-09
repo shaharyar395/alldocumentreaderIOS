@@ -357,7 +357,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nif [ ! -f \"${PODS_ROOT}/FirebaseCrashlytics/run\" ]; then\n  echo \"error: Crashlytics upload script was not found. Run pod install.\"\n  exit 1\nfi\nif [ ! -d \"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}\" ]; then\n  echo \"error: dSYM missing at ${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}. Set Debug Information Format to DWARF with dSYM File.\"\n  exit 1\nfi\n\"${PODS_ROOT}/FirebaseCrashlytics/run\"\n";
+			shellScript = "set -e\nif [ ! -f \"${PODS_ROOT}/FirebaseCrashlytics/run\" ]; then\n  echo \"error: Crashlytics upload script was not found. Run pod install.\"\n  exit 1\nfi\nif [ ! -d \"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}\" ]; then\n  echo \"error: dSYM missing at ${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}. Set Debug Information Format to DWARF with dSYM File.\"\n  exit 1\nfi\necho \"Crashlytics: uploading dSYM ${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}\"\n\"${PODS_ROOT}/FirebaseCrashlytics/run\"\necho \"Crashlytics: dSYM upload finished\"\n";
 		};
 		9740EEB61CF901F6004384FC /* Run Script */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -575,6 +575,10 @@
 				);
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ol.documents.reader.docera.offline;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -758,6 +762,10 @@
 					"@executable_path/Frameworks",
 				);
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ol.documents.reader.docera.offline;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -782,6 +790,10 @@
 					"@executable_path/Frameworks",
 				);
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ol.documents.reader.docera.offline;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
