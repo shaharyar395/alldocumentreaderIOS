@@ -181,8 +181,8 @@ class _SuccessPageState extends State<SuccessPage> with SingleTickerProviderStat
   }
 
   Future<void> _afterTool(String action, Future<void> Function() tool) async {
-    final key = widget.featureKey ?? 'conversion';
-    IosAnalytics.log('${key}_result_${action}_tapped');
+    IosAnalytics.select(action, contentType: 'button');
+    IosAnalytics.featureStart(action);
     await tool();
     if (!mounted) return;
     setState(_refreshEntry);
@@ -196,7 +196,9 @@ class _SuccessPageState extends State<SuccessPage> with SingleTickerProviderStat
     try {
       final bytes = await file.readAsBytes();
       await Printing.layoutPdf(onLayout: (_) async => bytes, name: _entry.name);
+      IosAnalytics.featureComplete('print_pdf', status: 'success', outputAction: 'none', sizeMb: bytes.length / (1024 * 1024), dataTypes: _entry.kind == DocKind.image ? 'images' : 'documents');
     } catch (_) {
+      IosAnalytics.featureComplete('print_pdf', status: 'failed', errorReason: 'print_failed', outputAction: 'none');
       if (mounted) showToast(context, S.of(context).t('saveFailed'), warning: true);
     }
   }
@@ -393,7 +395,7 @@ class _SuccessPageState extends State<SuccessPage> with SingleTickerProviderStat
             ),
           ),
           if (_askSatisfied && widget.feature != null) _satisfiedCard(s, nc),
-          const BannerSlot(unit: 2),
+          const BannerSlot(unit: 2, placement: 'result_banner'),
         ],
       ),
     );
@@ -649,6 +651,9 @@ class _ResultNativeAdState extends State<_ResultNativeAd> {
 
   Future<void> _load() async {
     final ad = await AppScope.of(context).ads.loadResultNative();
+    if (ad == null) {
+      IosAnalytics.adShown('native', status: 'not_ready', placement: 'result_preview', error: 'no_fill');
+    }
     if (!mounted) {
       ad?.dispose();
       return;

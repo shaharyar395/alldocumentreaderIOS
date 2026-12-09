@@ -107,10 +107,30 @@ Future<bool> buyPremium(BuildContext context, {required bool yearly, String scre
     if (plan == null) return false;
   }
   // the store's payment sheet is not "leaving the app": no Welcome back after it
-  scope.guard.arm(scope.settings);
+  scope.guard.hold(scope.settings);
   final planNameForStart = yearly ? 'yearly' : 'monthly';
-  IosAnalytics.purchaseStart(plan: planNameForStart, screen: screen);
-  final outcome = await billing.buy(plan);
+  final intro = plan.apple != null && plan.apple!.introEligible == true ? plan.apple!.introMode : null;
+  final offer = intro == 'freeTrial' || (plan.apple == null && yearly && (plan.trialDays > 0 || billing.yearlyTrialDays > 0))
+      ? 'free_trial'
+      : (intro == 'payAsYouGo' || intro == 'payUpFront')
+          ? 'intro_discount'
+          : 'standard_price';
+  final trialDays = offer == 'free_trial' ? (plan.trialDays > 0 ? plan.trialDays : billing.yearlyTrialDays) : 0;
+  IosAnalytics.purchaseStart(
+    plan: planNameForStart,
+    screen: screen,
+    itemId: plan.id,
+    value: plan.rawPrice,
+    currency: plan.currencyCode,
+    offer: offer,
+    trialDays: trialDays,
+  );
+  final PurchaseOutcome outcome;
+  try {
+    outcome = await billing.buy(plan);
+  } finally {
+    scope.guard.release(scope.settings);
+  }
   final planName = yearly ? 'yearly' : 'monthly';
   final logged = switch (outcome) {
     PurchaseOutcome.success => 'success',
@@ -120,11 +140,19 @@ Future<bool> buyPremium(BuildContext context, {required bool yearly, String scre
   };
   IosAnalytics.purchaseFinished(plan: planName, screen: screen, outcome: logged, reason: AppleBilling.lastError);
   if (outcome == PurchaseOutcome.success) {
-    IosAnalytics.recommendedPurchase(itemId: plan.id, value: plan.rawPrice, currency: plan.currencyCode);
+    final storePrice = plan.rawPrice > 0 ? plan.rawPrice : (AppleBilling.lastPrice ?? 0);
+    final currency = plan.currencyCode.trim().isNotEmpty ? plan.currencyCode : (AppleBilling.lastCurrency ?? '');
+    IosAnalytics.recommendedPurchase(
+      itemId: plan.id,
+      value: offer == 'free_trial' ? 0 : storePrice,
+      currency: currency,
+      transactionId: AppleBilling.lastTransactionId ?? '',
+    );
     await scope.settings.setStorePremium(
       entitled: true,
       expiryMs: scope.settings.premiumExpiryMs,
       plan: planName,
+      trial: offer == 'free_trial',
     );
     await IosAnalytics.bindUser(scope.settings);
   }

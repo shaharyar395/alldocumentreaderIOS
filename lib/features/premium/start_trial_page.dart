@@ -26,6 +26,7 @@ class StartTrialPage extends StatefulWidget {
 
 class _StartTrialPageState extends State<StartTrialPage> {
   bool _busy = false;
+  bool _left = false;
 
   @override
   void initState() {
@@ -40,7 +41,7 @@ class _StartTrialPageState extends State<StartTrialPage> {
   }
 
   Future<void> _buy() async {
-    IosAnalytics.log('start_trial_continue_tapped', {'screen': 'start_trial', 'plan': 'yearly'});
+    IosAnalytics.select('pro_yearly', screen: 'start_trial', feature: 'premium', selectionValue: 'yearly');
     final s = S.of(context);
     setState(() => _busy = true);
     final ok = await buyPremium(context, yearly: true, screen: 'start_trial');
@@ -48,7 +49,7 @@ class _StartTrialPageState extends State<StartTrialPage> {
     setState(() => _busy = false);
     if (ok) {
       showToast(context, s.t('premiumWelcome'));
-      Navigator.pop(context);
+      _leave();
     } else {
       showTopPill(context, s.t('subscribeFailed'));
     }
@@ -56,15 +57,21 @@ class _StartTrialPageState extends State<StartTrialPage> {
 
   Future<void> _restore() async {
     final s = S.of(context);
-    IosAnalytics.log('restore_tap', {'screen': 'start_trial'});
+    IosAnalytics.select('restore', screen: 'start_trial', feature: 'premium');
     setState(() => _busy = true);
-    final outcome = await AppScope.of(context).billing.restoreOutcome();
-    IosAnalytics.restoreResult('start_trial', restored: outcome == RestoreOutcome.restored, reason: outcome.name);
+    final scope = AppScope.of(context);
+    final outcome = await scope.billing.restoreOutcome();
+    IosAnalytics.restoreResult(
+      'start_trial',
+      restored: outcome == RestoreOutcome.restored,
+      reason: outcome.name,
+      plan: scope.settings.subscriptionPlan,
+    );
     if (!mounted) return;
     setState(() => _busy = false);
     if (outcome == RestoreOutcome.restored) {
       showToast(context, s.t('premiumRestored'));
-      Navigator.pop(context);
+      _leave();
     } else {
       showTopPill(context, s.t('noSubscription'));
     }
@@ -76,7 +83,12 @@ class _StartTrialPageState extends State<StartTrialPage> {
     final prices = PlanPrices.of(s, AppScope.of(context).billing);
     final top = MediaQuery.paddingOf(context).top;
     // activity_start_trial.xml on bg_trial ("Plum deck": #1F2933 → #0B1F1E)
-    return NativeLightStatusBar(
+    return PopScope(
+      canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _left = true;
+      },
+      child: NativeLightStatusBar(
       child: Scaffold(
         backgroundColor: const Color(0xFF1F2933),
         body: Stack(
@@ -229,7 +241,7 @@ class _StartTrialPageState extends State<StartTrialPage> {
                   PaywallRevealClose(
                     delay: const Duration(seconds: 3),
                     tooltip: s.t('cancel'),
-                    onTap: () => Navigator.maybePop(context),
+                    onTap: _leave,
                   ),
                   const Spacer(),
                   Padding(
@@ -246,7 +258,20 @@ class _StartTrialPageState extends State<StartTrialPage> {
           ],
         ),
       ),
+      ),
     );
+  }
+
+  /// One pop back to the screen under this page. Purchase and Back must not both pop,
+  /// or the app underneath is removed and the screen stays empty.
+  void _leave() {
+    if (_left || _busy || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+    final navigator = Navigator.of(context);
+    if (!navigator.canPop()) return;
+    _left = true;
+    navigator.pop();
   }
 
   /// One stop of the Today → Get full access → Day 7 timeline (22dp icon, 16sp bold title,

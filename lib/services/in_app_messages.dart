@@ -29,6 +29,7 @@ class InAppMessages {
       do {
         _again = false;
         await PlatformBridge.fiamBlocked(_blocks > 0);
+        if (_blocks == 0) await PlatformBridge.refreshNotificationDisplay();
       } while (_again);
     } catch (error) {
       debugPrint('in-app messages: $error');

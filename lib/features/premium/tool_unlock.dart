@@ -97,7 +97,7 @@ Future<void> runUnlocked(BuildContext context, UnlockTool tool, Future<void> Fun
 
 Future<bool> showToolUnlockSheet(BuildContext context, UnlockTool tool) {
   final nc = NC.of(context);
-  IosAnalytics.log('unlock_sheet_shown', {'tool': tool.key});
+  IosAnalytics.viewPromotion(name: 'tool_unlock_paywall', slot: 'locked_feature_gate');
   return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
@@ -130,8 +130,8 @@ class _UnlockSheetState extends State<_UnlockSheet> {
   Future<void> _watch() async {
     if (_watching) return;
     setState(() => _watching = true);
-    IosAnalytics.log('unlock_watch_tapped', {'tool': widget.tool.key});
-    final earned = await AppScope.of(context).ads.showRewarded();
+    IosAnalytics.select('watch_ad', screen: 'tool_unlock', feature: widget.tool.key);
+    final earned = await AppScope.of(context).ads.showRewarded(feature: widget.tool.key);
     if (!mounted) return;
     if (!earned) {
       setState(() => _watching = false);
@@ -139,20 +139,21 @@ class _UnlockSheetState extends State<_UnlockSheet> {
       return;
     }
     await _grant(widget.tool);
-    IosAnalytics.log('unlock_rewarded', {'tool': widget.tool.key});
+    IosAnalytics.select('reward_earned', screen: 'tool_unlock', feature: widget.tool.key);
     if (!mounted) return;
     Navigator.pop(context, true);
   }
 
   void _premium() {
-    IosAnalytics.log('unlock_premium_tapped', {'tool': widget.tool.key});
+    IosAnalytics.select('premium', screen: 'tool_unlock', feature: 'premium');
+    IosAnalytics.paywallFrom('locked_feature_gate');
     final navigator = Navigator.of(context);
     navigator.pop(false);
     navigator.push(MaterialPageRoute(builder: (_) => const PremiumPage()));
   }
 
   void _notNow() {
-    IosAnalytics.log('unlock_not_now', {'tool': widget.tool.key});
+    IosAnalytics.select('not_now', screen: 'tool_unlock', feature: widget.tool.key);
     Navigator.pop(context, false);
   }
 

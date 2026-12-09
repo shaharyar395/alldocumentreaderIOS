@@ -79,6 +79,44 @@ class PlatformBridge {
     }
   }
 
+  /// Puts the foreground-push banner and the in-app message gate back after other plugins.
+  static Future<void> refreshNotificationDisplay() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('refreshNotificationDisplay');
+    } catch (error) {
+      debugPrint('notifications: $error');
+    }
+  }
+
+  /// Asks native Crashlytics to log and send any report left from the previous launch.
+  static Future<void> crashlyticsSendReports() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('crashlyticsSendReports');
+    } catch (error) {
+      debugPrint('crashlytics: $error');
+    }
+  }
+
+  /// Ends the process with a native fatal error so Crashlytics can record it.
+  /// The plugin crash() call is caught by Flutter and never reaches the dashboard.
+  static Future<void> crashlyticsTestCrash() async {
+    if (!Platform.isIOS) return;
+    await _channel.invokeMethod<void>('crashlyticsTestCrash');
+  }
+
+  /// The entitlements use the development APNs environment. Firebase must be told that
+  /// or it rejects the token and no push arrives.
+  static Future<void> useSandboxApns(String token) async {
+    if (!Platform.isIOS || token.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('useSandboxApns', {'token': token});
+    } catch (error) {
+      debugPrint('push token: $error');
+    }
+  }
+
   /// Splash, Welcome back, and full-screen ads queue an in-app message instead of showing it.
   static Future<void> fiamBlocked(bool blocked) async {
     if (!Platform.isIOS) return;
@@ -308,6 +346,19 @@ class PlatformBridge {
 
   /// iOS "Allow access": the Files folder picker. Returns the picked folder's path (the app keeps
   /// access to it from now on), or null when the user cancels.
+  /// iOS + button: pick files of one type. Returns their paths (empty when cancelled).
+  static Future<List<String>> pickIosFiles(List<String> extensions) async {
+    if (!Platform.isIOS) return const [];
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('pickIosFiles', {'extensions': extensions});
+      if (raw == null) return const [];
+      return [for (final item in raw) item.toString()].where((path) => path.isNotEmpty).toList();
+    } catch (error) {
+      debugPrint('ios file picker: $error');
+      return const [];
+    }
+  }
+
   static Future<String?> pickIosFolder() async {
     if (!Platform.isIOS) return null;
     try {
@@ -371,8 +422,8 @@ class PlatformBridge {
   }
 
   /// iOS PDFKit: one page drawn as a JPEG, plus its size in points. Null when it cannot be drawn.
-  static Future<({Uint8List jpeg, double width, double height})?> renderPdfPage(String path, int index) async {
-    final raw = await _channel.invokeMethod<Map<Object?, Object?>>('renderPdfPage', {'path': path, 'index': index});
+  static Future<({Uint8List jpeg, double width, double height})?> renderPdfPage(String path, int index, {bool invert = false}) async {
+    final raw = await _channel.invokeMethod<Map<Object?, Object?>>('renderPdfPage', {'path': path, 'index': index, 'invert': invert});
     if (raw == null) return null;
     final jpeg = raw['jpeg'];
     final width = raw['width'];
@@ -447,6 +498,17 @@ class PlatformBridge {
 
   static String readableFile(String path) => _photoFiles[path] ?? path;
 
+  /// iOS: JPEG bytes Flutter can draw for a photo-library id or an image file (HEIC included).
+  static Future<Uint8List?> imagePreview(String path) async {
+    if (!Platform.isIOS || path.isEmpty) return null;
+    try {
+      return await _channel.invokeMethod<Uint8List>('imagePreview', {'path': path});
+    } catch (error) {
+      debugPrint('image preview: $error');
+      return null;
+    }
+  }
+
   static Future<Uint8List?> photoThumb(String path) async {
     if (!Platform.isIOS || !path.startsWith('/ph/')) return null;
     try {
@@ -469,6 +531,16 @@ class PlatformBridge {
     } catch (error) {
       debugPrint('ios access: $error');
       return const {};
+    }
+  }
+
+  /// Asks for the photo library. Denied opens Settings. Limited opens the selection editor.
+  static Future<void> requestPhotoAccess() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('requestPhotoAccess');
+    } catch (error) {
+      debugPrint('photo access: $error');
     }
   }
 

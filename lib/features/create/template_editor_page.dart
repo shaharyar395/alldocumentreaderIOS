@@ -118,12 +118,10 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
 
   bool get _dirty => _index != _savedIndex;
 
-  Map<String, Object> get _tpl => {'template': widget.template.id, 'category': widget.template.category.name};
-
   @override
   void initState() {
     super.initState();
-    IosAnalytics.activate('${widget.template.id}_editor', _tpl);
+    IosAnalytics.activate('${widget.template.id}_editor', {'feature_category': 'templates', 'entry_method': 'tool_tile'});
   }
 
   // ------------------------------------------------------------------ coordinates
@@ -587,7 +585,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
 
   /// Download: format → "Saving…" → saved to the app's files; returns true when saved.
   Future<bool> _download({bool leaving = false}) async {
-    IosAnalytics.log('${widget.template.id}_download_tapped', _tpl);
+    IosAnalytics.select('btn_download', contentType: 'button', feature: 'templates');
     final format = await _askFormat();
     if (format == null || !mounted) return false;
     final s = S.of(context);
@@ -609,7 +607,12 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
       if (!mounted) return false;
       setState(() => _busy = false);
       if (entry == null) throw StateError('save');
-      IosAnalytics.log('${widget.template.id}_${ext}_saved', _tpl);
+      IosAnalytics.featureComplete(
+        'templates',
+        status: 'success',
+        sizeMb: bytes.length / (1024 * 1024),
+        dataTypes: ext == 'pdf' ? 'documents' : 'images',
+      );
       _savedIndex = _index;
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return true;
@@ -617,6 +620,8 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
       return true;
     } catch (_) {
       pill.dismiss();
+      IosAnalytics.featureComplete('templates', status: 'failed', errorReason: 'save_failed', outputAction: 'none');
+      IosAnalytics.appError('templates', 'download_failed');
       if (mounted) {
         setState(() => _busy = false);
         showToast(context, s.t('tplSaveFailed'), warning: true);
@@ -634,7 +639,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
   }
 
   Future<void> _share() async {
-    IosAnalytics.log('${widget.template.id}_share_tapped', _tpl);
+    IosAnalytics.select('share', screen: 'templates', feature: 'templates');
     final s = S.of(context);
     final scope = AppScope.of(context);
     final origin = _shareOrigin();
@@ -648,8 +653,10 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
       pill.dismiss();
       scope.guard.arm(scope.settings);
       await Share.shareXFiles([XFile(file.path)], sharePositionOrigin: origin);
+      IosAnalytics.featureComplete('templates', status: 'success', outputAction: 'shared_external', sizeMb: bytes.length / (1024 * 1024), dataTypes: 'documents');
     } catch (_) {
       pill.dismiss();
+      IosAnalytics.featureComplete('templates', status: 'failed', errorReason: 'share_failed', outputAction: 'none');
       if (mounted) showToast(context, s.t('tplSaveFailed'), warning: true);
     }
   }
@@ -703,6 +710,7 @@ class _TemplateEditorPageState extends State<TemplateEditorPage> {
     );
     if (!mounted || choice == null) return;
     if (choice == 'discard') {
+      IosAnalytics.featureComplete('templates', status: 'cancelled', outputAction: 'none', errorReason: 'none');
       Navigator.of(context).pop(false);
       return;
     }

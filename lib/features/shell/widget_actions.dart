@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/doc_entry.dart';
 import '../../l10n/s.dart';
+import '../../services/ios_analytics.dart';
 import '../editor/editor_flow.dart';
 import '../files/file_list_page.dart';
 import '../home/home_tab.dart';
@@ -58,6 +59,7 @@ Future<void> handleWidgetAction(
       builder: (pageContext) => FileListPage(title: S.of(pageContext).t('recentlyAddedTitle'), recentlyAdded: true),
     ));
   } else if (action == 'edit') {
+    IosAnalytics.featureStart('pdf_edit');
     await openMarkup(context, tool: MarkTool.none);
   }
   // "home" (and anything unknown): the All files tab is enough

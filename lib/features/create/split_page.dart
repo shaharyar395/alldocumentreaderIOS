@@ -24,6 +24,7 @@ import 'tool_widgets.dart';
 Future<void> startSplit(BuildContext context, {PdfPick? file}) {
   return runUnlocked(context, UnlockTool.split, () async {
   final s = S.of(context);
+  if (file != null) IosAnalytics.featureStep('split_pdf', step: 1, name: 'file_selected');
   final pick = file ?? await pickOnePdf(context, title: s.t('selectPdfToSplit'), pickEvent: 'split_pdf_pick_file_tapped');
   if (pick == null || !context.mounted) return;
   await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SplitPage(file: pick)));
@@ -135,18 +136,23 @@ class _SplitPageState extends State<SplitPage> {
   Future<void> _back() async {
     if (_busy) return;
     if (_parts.isEmpty && _mode == _SplitMode.custom) {
+      IosAnalytics.featureComplete('split_pdf', status: 'cancelled', outputAction: 'none', errorReason: 'none');
       Navigator.of(context).pop();
       return;
     }
     final s = S.of(context);
     final quit = await confirmSheet(context, title: s.t('quitSplittingTitle'), message: s.t('quitChangesMessage'), ok: s.t('quit'));
-    if (quit && mounted) Navigator.of(context).pop();
+    if (quit && mounted) {
+      IosAnalytics.featureComplete('split_pdf', status: 'cancelled', outputAction: 'none', errorReason: 'none');
+      Navigator.of(context).pop();
+    }
   }
 
   Future<void> _split() async {
+    IosAnalytics.rememberAction('btn_split');
     final parts = _result;
     if (_busy || parts.isEmpty) return;
-    IosAnalytics.log('split_pdf_split_tapped', {'screen': 'split_pdf', 'count': '${parts.length}'});
+    IosAnalytics.featureStep('split_pdf', step: 2, name: 'processing_started');
     if (_count < 2) {
       showToast(context, S.of(context).t('splitOnePage'));
       return;
@@ -156,10 +162,12 @@ class _SplitPageState extends State<SplitPage> {
     final scope = AppScope.of(context);
     final pill = ProgressPill(context)..show(s.t('splittingProgress', {'percent': '0'}));
     final saved = <DocEntry>[];
+    var sizeBytes = 0;
     try {
       for (var i = 0; i < parts.length; i++) {
         final part = parts[i];
         final bytes = await assemblePdf([for (final page in part.pages) SourcePage(widget.file.path, page)]) ?? await _pictures(part.pages);
+        sizeBytes += bytes.length;
         final entry = await scope.library.importBytes(bytes, name: '${part.name}.pdf', folder: 'split');
         if (entry != null) saved.add(entry);
         pill.show(s.t('splittingProgress', {'percent': '${((i + 1) * 99 / parts.length).round()}'}));
@@ -167,7 +175,7 @@ class _SplitPageState extends State<SplitPage> {
       pill.dismiss();
       if (!mounted) return;
       if (saved.isEmpty) throw StateError('save');
-      IosAnalytics.log('split_pdf_saved', {'screen': 'split_pdf', 'count': '${saved.length}'});
+      IosAnalytics.featureComplete('split_pdf', status: 'success', itemCount: saved.length, sizeMb: sizeBytes / (1024 * 1024));
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
@@ -179,6 +187,7 @@ class _SplitPageState extends State<SplitPage> {
       pill.dismiss();
       if (!mounted) return;
       setState(() => _busy = false);
+      IosAnalytics.featureComplete('split_pdf', status: 'failed', errorReason: 'split_failed', outputAction: 'none');
       IosAnalytics.appError('split_pdf', 'split_failed');
       showToast(context, s.t('splitFailed'), warning: true);
     }

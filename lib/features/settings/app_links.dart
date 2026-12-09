@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_scope.dart';
+import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../files/directories_page.dart';
 import '../premium/premium_page.dart';
@@ -39,6 +40,7 @@ Future<void> openAppLink(BuildContext context, String href) async {
     _ => null,
   };
   if (page != null) {
+    if (href == 'app://premium') IosAnalytics.paywallFrom('deep_link');
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
     return;
   }

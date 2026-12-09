@@ -83,7 +83,7 @@ class _DirectoriesPageState extends State<DirectoriesPage> with SingleTickerProv
                 children: const [_StorageTab(), _AllDocumentsTab(), _BinTab()],
               ),
             ),
-            const BannerSlot(unit: 2),
+            const BannerSlot(unit: 2, placement: 'file_list_banner'),
           ],
         ),
       ),
@@ -433,7 +433,7 @@ class _BinTab extends StatelessWidget {
                 daysLeft: entry.daysLeft(),
                 showBookmark: false,
                 onTap: () {
-                  IosAnalytics.log('recycle_bin_pick_file_tapped');
+                  IosAnalytics.select('recycle_pick', screen: 'directories_list');
                   _actions(context, entry);
                 },
                 onLongPress: () => _actions(context, entry),
@@ -603,7 +603,7 @@ class _RecycleBinScreenState extends State<_RecycleBinScreen> {
                             selecting: _selecting,
                             selected: selected,
                             onTap: () {
-                              IosAnalytics.log('recycle_bin_pick_file_tapped');
+                              IosAnalytics.select('recycle_pick', screen: 'directories_list');
                               if (_selecting) {
                                 setState(() => selected ? _selected.remove(entry.id) : _selected.add(entry.id));
                               } else {
@@ -647,7 +647,7 @@ class _RecycleBinScreenState extends State<_RecycleBinScreen> {
                     ),
                   ],
                 ),
-              const BannerSlot(unit: 2),
+              const BannerSlot(unit: 2, placement: 'file_list_banner'),
             ],
           ),
         ),

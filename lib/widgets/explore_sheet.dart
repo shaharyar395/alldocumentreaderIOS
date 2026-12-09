@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../app_scope.dart';
+import '../services/ios_analytics.dart';
 import '../l10n/s.dart';
 import '../native/native_colors.dart';
 import '../native/native_drawables.dart';
@@ -13,8 +14,9 @@ import 'chrome.dart';
 /// "Thank you for your support!" (Settings → Explore more apps, and sometimes when leaving the
 /// app with Back), like the Android app: rows of Google native ads, 3 per page, a pager that turns
 /// by itself every 3.5 s and page dots. A spinner shows while the ads load; nothing for Premium.
-Future<void> showExploreSheet(BuildContext context) async {
+Future<void> showExploreSheet(BuildContext context, {String placement = 'explore_more_apps'}) async {
   final ads = AppScope.of(context).ads;
+  ads.expectNative(placement);
   await showAppSheet<void>(context, builder: (_) => const _ExploreSheet());
   // each native ad is shown once; fresh ones load for the next time (after the sheet's closing
   // animation, while its ad views are still on screen)
@@ -59,6 +61,9 @@ class _ExploreSheetState extends State<_ExploreSheet> {
     final ads = AppScope.of(context).ads;
     final list = await ads.waitNativeAds();
     if (!mounted) return;
+    if (list.isEmpty) {
+      IosAnalytics.adShown('native', status: 'not_ready', placement: ads.nativePlacement, error: 'no_fill');
+    }
     setState(() => _ads = list);
     final pages = (list.length / _perPage).ceil();
     if (pages > 1) {
@@ -102,15 +107,12 @@ class _ExploreSheetState extends State<_ExploreSheet> {
               const SizedBox(height: 4),
               Text(s.t('dontMissApps'), textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: c.textSecondary)),
               const SizedBox(height: 16),
+              if (ads == null || pages.isNotEmpty)
               SizedBox(
                 height: _perPage * (_rowHeight + 8),
                 child: ads == null
                     ? Center(child: SizedBox(width: 32, height: 32, child: CircularProgressIndicator(strokeWidth: 3, color: c.primary)))
-                    : pages.isEmpty
-                        ? Center(
-                            child: Text(s.t('exploreNothing'), textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: c.textSecondary)),
-                          )
-                        : PageView.builder(
+                    : PageView.builder(
                             controller: _pager,
                             itemCount: pages.length,
                             onPageChanged: (value) => setState(() => _page = value),

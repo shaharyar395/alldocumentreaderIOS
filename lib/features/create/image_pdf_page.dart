@@ -241,6 +241,7 @@ class _ImagePdfPageState extends State<ImagePdfPage> {
 
   Future<void> _convert() async {
     if (_busy) return;
+    IosAnalytics.featureStep(widget.job.imageToPdf ? 'image_to_pdf' : 'scan_to_pdf', step: 3, name: 'processing_started');
     setState(() => _busy = true);
     final s = S.of(context);
     final scope = AppScope.of(context);
@@ -263,14 +264,13 @@ class _ImagePdfPageState extends State<ImagePdfPage> {
       pill.dismiss();
       if (!mounted) return;
       if (entry == null) {
+        IosAnalytics.featureComplete(widget.job.imageToPdf ? 'image_to_pdf' : 'scan_to_pdf', status: 'failed', errorReason: 'save_failed', outputAction: 'none', itemCount: _pages.length);
         showToast(context, s.t('convertFailed'), warning: true);
         setState(() => _busy = false);
         return;
       }
       final job = widget.job;
-      if (job.imageToPdf && job.fromCamera) IosAnalytics.log('scanned_image_converted_to_pdf');
-      if (job.imageToPdf && job.fromGallery) IosAnalytics.log('galary_image_converted_to_pdf');
-      IosAnalytics.converted(job.imageToPdf ? 'image' : 'scan', 'pdf');
+      IosAnalytics.converted(job.imageToPdf ? 'image' : 'scan', 'pdf', itemCount: _pages.length, sizeMb: bytes.length / (1024 * 1024));
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
@@ -287,6 +287,7 @@ class _ImagePdfPageState extends State<ImagePdfPage> {
       pill.dismiss();
       if (!mounted) return;
       setState(() => _busy = false);
+      IosAnalytics.featureComplete(widget.job.imageToPdf ? 'image_to_pdf' : 'scan_to_pdf', status: 'failed', errorReason: 'convert_failed', outputAction: 'none', itemCount: _pages.length);
       showToast(context, s.t('convertFailed'), warning: true);
     }
   }

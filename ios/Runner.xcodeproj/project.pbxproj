@@ -211,6 +211,7 @@
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
 				A1B200012F00000100WID012 /* Embed App Extensions */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
+				C1A5C1A71CF9000F007C117E /* Crashlytics */,
 			);
 			buildRules = (
 			);
@@ -337,6 +338,26 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" embed_and_thin";
+		};
+		C1A5C1A71CF9000F007C117E /* Crashlytics */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GoogleService-Info.plist",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+			);
+			name = Crashlytics;
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\necho \"Crashlytics: build ios/Runner.xcworkspace so CocoaPods is included. PODS_ROOT=${PODS_ROOT}\"\nif [ ! -f \"${PODS_ROOT}/FirebaseCrashlytics/run\" ]; then\n  echo \"error: Crashlytics upload script was not found. Open ios/Runner.xcworkspace and run pod install.\"\n  exit 1\nfi\nDSYM=\"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}\"\nBINARY=\"${TARGET_BUILD_DIR}/${EXECUTABLE_PATH}\"\nif [ ! -d \"${DSYM}\" ]; then\n  echo \"error: dSYM missing at ${DSYM}. Set Debug Information Format to DWARF with dSYM File.\"\n  exit 1\nfi\necho \"Crashlytics: binary UUID\"\nxcrun dwarfdump --uuid \"${BINARY}\"\necho \"Crashlytics: dSYM UUID\"\nxcrun dwarfdump --uuid \"${DSYM}\"\nDEBUG_DYLIB=\"${DSYM}/Contents/Resources/DWARF/${PRODUCT_NAME}.debug.dylib\"\nif [ -f \"${DEBUG_DYLIB}\" ]; then\n  echo \"Crashlytics: debug.dylib UUID\"\n  xcrun dwarfdump --uuid \"${DEBUG_DYLIB}\"\nfi\nBIN_UUIDS=$(xcrun dwarfdump --uuid \"${BINARY}\" | awk '/UUID:/{print $2}')\nDSYM_UUIDS=$(xcrun dwarfdump --uuid \"${DSYM}\" | awk '/UUID:/{print $2}')\nif [ -f \"${DEBUG_DYLIB}\" ]; then\n  DSYM_UUIDS=\"${DSYM_UUIDS} $(xcrun dwarfdump --uuid \"${DEBUG_DYLIB}\" | awk '/UUID:/{print $2}')\"\nfi\nMATCH=0\nfor u in ${BIN_UUIDS}; do\n  for d in ${DSYM_UUIDS}; do\n    if [ \"${u}\" = \"${d}\" ]; then MATCH=1; fi\n  done\ndone\nif [ \"${MATCH}\" -ne 1 ]; then\n  echo \"error: Crashlytics dSYM UUID does not match the built binary for com.ol.documents.reader.docera.offline.\"\n  exit 1\nfi\necho \"Crashlytics: dSYM UUID matches the binary\"\nPLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GoogleService-Info.plist\"\nBUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' \"${PLIST}\")\nGOOGLE_APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :GOOGLE_APP_ID' \"${PLIST}\")\nSENDER=$(/usr/libexec/PlistBuddy -c 'Print :GCM_SENDER_ID' \"${PLIST}\")\nAPI_KEY=$(/usr/libexec/PlistBuddy -c 'Print :API_KEY' \"${PLIST}\")\necho \"Crashlytics: bundled BUNDLE_ID=${BUNDLE_ID}\"\necho \"Crashlytics: bundled GOOGLE_APP_ID=${GOOGLE_APP_ID}\"\nif [ \"${BUNDLE_ID}\" != \"com.ol.documents.reader.docera.offline\" ]; then\n  echo \"error: GoogleService-Info.plist BUNDLE_ID is ${BUNDLE_ID}\"\n  exit 1\nfi\nif [ \"${GOOGLE_APP_ID}\" != \"1:690152943967:ios:6f2ee632f170eec4a786ea\" ]; then\n  echo \"error: GoogleService-Info.plist GOOGLE_APP_ID does not match the Firebase iOS app.\"\n  exit 1\nfi\nif [ \"${SENDER}\" != \"690152943967\" ] || [ -z \"${API_KEY}\" ]; then\n  echo \"error: GoogleService-Info.plist sender id or API key does not match the Firebase iOS app.\"\n  exit 1\nfi\necho \"Crashlytics: GoogleService-Info.plist matches com.ol.documents.reader.docera.offline\"\necho \"Crashlytics: uploading dSYM ${DSYM}\"\n\"${PODS_ROOT}/FirebaseCrashlytics/run\"\necho \"Crashlytics: dSYM upload finished\"\n";
 		};
 		9740EEB61CF901F6004384FC /* Run Script */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -553,6 +574,11 @@
 					"@executable_path/Frameworks",
 				);
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ol.documents.reader.docera.offline;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -639,7 +665,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -735,6 +761,11 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ol.documents.reader.docera.offline;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -757,6 +788,11 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
+				);
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ol.documents.reader.docera.offline;
 				PRODUCT_NAME = "$(TARGET_NAME)";

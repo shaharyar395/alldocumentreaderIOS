@@ -101,12 +101,16 @@ class _MergePageState extends State<MergePage> {
     if (_busy) return;
     final s = S.of(context);
     final quit = await confirmSheet(context, title: s.t('quitMergingTitle'), message: s.t('quitChangesMessage'), ok: s.t('quit'));
-    if (quit && mounted) Navigator.of(context).pop();
+    if (quit && mounted) {
+      IosAnalytics.featureComplete('merge_pdf', status: 'cancelled', outputAction: 'none', errorReason: 'none', itemCount: _files.length);
+      Navigator.of(context).pop();
+    }
   }
 
   Future<void> _merge() async {
     if (_busy || _files.length < 2) return;
-    IosAnalytics.log('merge_pdf_merge_tapped', {'screen': 'merge_pdf', 'count': '${_files.length}'});
+    IosAnalytics.rememberAction('btn_merge');
+    IosAnalytics.featureStep('merge_pdf', step: 2, name: 'processing_started');
     setState(() => _busy = true);
     final s = S.of(context);
     final scope = AppScope.of(context);
@@ -120,8 +124,7 @@ class _MergePageState extends State<MergePage> {
       pill.dismiss();
       if (!mounted) return;
       if (entry == null) throw StateError('save');
-      IosAnalytics.log('pdfs_merged', {'screen': 'merge_pdf', 'count': '${_files.length}'});
-      IosAnalytics.log('pdf_saved', {'screen': 'merge_pdf'});
+      IosAnalytics.featureComplete('merge_pdf', status: 'success', itemCount: _files.length, sizeMb: bytes.length / (1024 * 1024));
       await scope.ads.showInterstitial(force: true, unit: 2, honorCooldown: true, wait: true);
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
@@ -133,6 +136,7 @@ class _MergePageState extends State<MergePage> {
       pill.dismiss();
       if (!mounted) return;
       setState(() => _busy = false);
+      IosAnalytics.featureComplete('merge_pdf', status: 'failed', errorReason: 'merge_failed', outputAction: 'none', itemCount: _files.length);
       IosAnalytics.appError('merge_pdf', 'merge_failed');
       showToast(context, s.t('mergeFailed'), warning: true);
     }

@@ -53,6 +53,7 @@ dependencies:
   # Installation ID for In-App Messaging tests. Remove with the QA FID button.
   firebase_app_installations: ^0.3.2
   firebase_analytics: ^11.6.0
+  firebase_crashlytics: ^4.3.10
   firebase_app_check: ^0.3.2+10
   # Remote Config ad switches (enable_ads, banner_ads, …) like the Android app
   firebase_remote_config: ^5.4.0

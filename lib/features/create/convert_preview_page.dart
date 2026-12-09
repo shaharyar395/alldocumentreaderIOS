@@ -220,7 +220,7 @@ Widget _pageSheet(NC c, double aspect, Widget child) {
 }
 
 Future<List<DocPage>?> _officePages(String path, {required bool slides}) async {
-  final bytes = await File(path).readAsBytes();
+  final bytes = slides ? await officeFileBytes(path) : await File(path).readAsBytes();
   final lower = path.toLowerCase();
   if (slides) {
     final layout = readOfficeLayout(bytes, slides: true);

@@ -135,7 +135,7 @@ class _SearchPageState extends State<SearchPage> {
                                   if (found.isEmpty) {
                                     if (!_emptyLogged) {
                                       _emptyLogged = true;
-                                      IosAnalytics.log('search_empty_shown', {'screen': 'search'});
+                                      IosAnalytics.select('search_empty', contentType: 'card', screen: 'search');
                                     }
                                   } else {
                                     _emptyLogged = false;

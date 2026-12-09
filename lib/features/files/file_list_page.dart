@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../app_scope.dart';
@@ -6,10 +8,10 @@ import '../../data/file_library.dart';
 import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
-import '../../services/app_analytics.dart';
 import '../../widgets/banner_slot.dart';
 import '../../widgets/chrome.dart';
 import '../../services/ios_analytics.dart';
+import '../../services/platform_bridge.dart';
 import '../../widgets/file_row.dart';
 import 'file_actions.dart';
 import 'files_ui.dart';
@@ -166,6 +168,29 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
 
   final GlobalKey<RefreshIndicatorState> _refreshKey = GlobalKey<RefreshIndicatorState>();
 
+  /// PDF, Word, Excel, PPT, TXT and Images on iPhone: a way to grant access from the list.
+  bool get _showAdd =>
+      Platform.isIOS &&
+      !_selecting &&
+      const {DocKind.pdf, DocKind.word, DocKind.excel, DocKind.ppt, DocKind.txt, DocKind.image}.contains(widget.kind);
+
+  Future<void> _addAccess() async {
+    final kind = widget.kind;
+    if (kind == null) return;
+    final extensions = docExtensions[kind]?.toList() ?? const <String>[];
+    final paths = await PlatformBridge.pickIosFiles(extensions);
+    if (!mounted || paths.isEmpty) return;
+    final library = AppScope.of(context).library;
+    DocEntry? first;
+    for (final path in paths) {
+      final entry = library.byPath(path) ?? await library.addFile(path, saved: false);
+      first ??= entry;
+    }
+    if (!mounted || first == null) return;
+    setState(() {});
+    await openEntry(context, first, source: _screen);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
@@ -227,8 +252,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
             drawable: ND.icSearch,
             tooltip: s.t('search'),
             onTap: () {
-              logEvent('file_list_search_tapped');
-              logEvent('${_screen}_search_tapped');
+              IosAnalytics.select('search', screen: _screen);
               setState(() => _searching = true);
             },
           ),
@@ -237,16 +261,14 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
             onTap: _refreshing
                 ? null
                 : () {
-                    logEvent('file_list_refresh_tapped');
-                    logEvent('${_screen}_refresh_tapped');
+                    IosAnalytics.select('refresh', screen: _screen);
                     _refreshButton();
                   },
           ),
           BarIconButton(
             drawable: ND.icSelect,
             onTap: () {
-              logEvent('file_list_select_tapped');
-              logEvent('${_screen}_select_tapped');
+              IosAnalytics.select('select', screen: _screen);
               if (files.isEmpty) {
                 showToast(context, s.t('noFilesFound'));
               } else {
@@ -258,8 +280,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
             drawable: ND.icFilter,
             tooltip: s.t('filterBy'),
             onTap: () {
-              logEvent('file_list_filter_tapped');
-              logEvent('${_screen}_filter_tapped');
+              IosAnalytics.select('filter', contentType: 'button', screen: _screen);
               _showFilter(context);
             },
           ),
@@ -296,7 +317,9 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                   },
                 ),
               Expanded(
-                child: loading
+                child: Stack(
+                  children: [
+                    loading
                     ? const NativeProgress()
                     : RefreshIndicator(
                         key: _refreshKey,
@@ -311,7 +334,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                             : ListView.builder(
                                 controller: _scroll,
                                 physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.only(top: 4, bottom: 16),
+                                padding: EdgeInsets.only(top: 4, bottom: _showAdd ? 88 : 16),
                                 itemCount: files.length,
                                 itemBuilder: (context, index) {
                                   final entry = files[index];
@@ -347,6 +370,22 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                                 },
                               ),
                       ),
+                    if (_showAdd)
+                      PositionedDirectional(
+                        end: 16,
+                        bottom: 16,
+                        child: FloatingActionButton(
+                          heroTag: 'add_${widget.kind?.name}',
+                          tooltip: s.t('addFiles'),
+                          backgroundColor: c.primary,
+                          foregroundColor: c.onPrimary,
+                          elevation: 4,
+                          onPressed: _addAccess,
+                          child: const Icon(Icons.add, size: 28),
+                        ),
+                      ),
+                  ],
+                ),
               ),
               if (_selecting)
                 NativeSelectBar(
@@ -377,7 +416,7 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
                     ),
                   ],
                 ),
-              const BannerSlot(unit: 2),
+              const BannerSlot(unit: 2, placement: 'file_list_banner'),
             ],
           ),
         ),

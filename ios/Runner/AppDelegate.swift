@@ -1,13 +1,18 @@
 import Flutter
+import GoogleMobileAds
+import google_mobile_ads
 import FirebaseCore
+import FirebaseCrashlytics
 import FirebaseInAppMessaging
 import FirebaseMessaging
 import MessageUI
 import PDFKit
 import Photos
+import PhotosUI
 import QuickLook
 import StoreKit
 import UIKit
+import UserNotifications
 import UniformTypeIdentifiers
 import WidgetKit
 
@@ -17,13 +22,23 @@ import WidgetKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // TODO: QA_DEBUG_VIEW - Remove before App Store production release
+    // A previous launch turned collection on, and that choice is remembered.
+    // With it on, Crashlytics reads the saved session on the main thread inside
+    // Firebase startup and the next home-screen open never leaves the launch screen.
+    // The plist default is off. Collection is turned on after the first frame.
+    UserDefaults.standard.removeObject(forKey: "firebase_crashlytics_collection_enabled")
+    // TODO: QA_DEBUG_VIEW - Remove before App Store production release.
+    // Persists for a home-screen launch. The scheme's -FIRDebugEnabled argument
+    // is only present when Xcode itself starts the app.
     UserDefaults.standard.set(true, forKey: "/google/firebase/debug_mode")
     UserDefaults.standard.set(true, forKey: "/google/measurement/debug_mode")
+    FirebaseConfiguration.shared.setLoggerLevel(.debug)
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
-    FiamGate.shared.install()
     let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    // After the scene exists. Dart starts Firebase after the engine is up, so Crashlytics
+    // installs its crash handler last and this gate can keep the in-app message renderer.
+    FiamGate.shared.install()
     UIApplication.shared.registerForRemoteNotifications()
     return launched
   }
@@ -49,12 +64,18 @@ import WidgetKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    FLTGoogleMobileAdsPlugin.registerNativeAdFactory(
+      engineBridge.pluginRegistry,
+      factoryId: "resultNative",
+      nativeAdFactory: ResultNativeFactory()
+    )
     let messenger = engineBridge.applicationRegistrar.messenger()
     let channel = FlutterMethodChannel(
       name: "com.theoccess.alldocreader/platform",
       binaryMessenger: messenger
     )
     PlatformBridge.channel = channel
+    PushPresent.installAfterPlugins()
     channel.setMethodCallHandler { call, result in
       if PlatformBridge.handleIap(call, result) { return }
       switch call.method {
@@ -79,6 +100,36 @@ import WidgetKit
         let blocked = (call.arguments as? [String: Any])?["blocked"] as? Bool ?? true
         FiamGate.shared.setBlocked(blocked)
         result(nil)
+      case "refreshNotificationDisplay":
+        PushPresent.installAfterPlugins()
+        FiamGate.shared.claim()
+        result(nil)
+      case "useSandboxApns":
+        let hex = (call.arguments as? [String: Any])?["token"] as? String ?? ""
+        if let data = PlatformBridge.dataFromHex(hex) {
+          ApnsWait.shared.remember(data)
+        }
+        result(nil)
+      case "crashlyticsTestCrash":
+        // Apple's crash reporter can close the app without Crashlytics writing a report.
+        // Record a fatal on-demand report first and leave the process up long enough for
+        // GoogleDataTransport to send it, then raise the same exception.
+        result(nil)
+        DispatchQueue.global(qos: .userInitiated).async {
+          CrashlyticsReport.recordTestCrash()
+          NSLog("Crashlytics: waiting 12s for the report upload")
+          Thread.sleep(forTimeInterval: 12)
+          CrashlyticsReport.logStoredReports(pass: "beforeExit")
+          CrashlyticsReport.logUnsent(pass: "beforeExit")
+          NSException(
+            name: NSExceptionName("FirebaseCrashlyticsTestCrash"),
+            reason: "Test Crash (QA)",
+            userInfo: nil
+          ).raise()
+        }
+      case "crashlyticsSendReports":
+        result(nil)
+        CrashlyticsReport.activate()
       case "deviceInfo":
         // for the Feedback e-mail: "iOS 17.5 · iPhone15,2" (like Android's version + model line)
         var info = utsname()
@@ -221,6 +272,10 @@ import WidgetKit
       case "pickIosFolder":
         // iOS "Allow access": the user picks a folder in Files (On My iPhone, Downloads, iCloud…)
         PlatformBridge.pickFolder { path in result(path) }
+      case "pickIosFiles":
+        // The + button on a type page: the user picks files of that type, not a folder.
+        let names = (call.arguments as? [String: Any])?["extensions"] as? [String] ?? []
+        PlatformBridge.pickFiles(extensions: names) { paths in result(paths) }
       case "iosFolders":
         result(PlatformBridge.folders())
       case "scanIosFolders":
@@ -238,6 +293,10 @@ import WidgetKit
       case "materializePhoto":
         let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
         PhotoHub.shared.materialize(path: path) { file in result(file) }
+      case "imagePreview":
+        // Any photo the library or a folder can read, as JPEG Flutter can draw (HEIC included).
+        let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
+        PhotoHub.shared.previewJpeg(path: path) { data in result(data) }
       case "presentLimitedPhotoLibrary":
         guard let top = PlatformBridge.topController() else {
           result(false)
@@ -245,6 +304,27 @@ import WidgetKit
         }
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
         result(true)
+      case "requestPhotoAccess":
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .notDetermined:
+          PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+            DispatchQueue.main.async { result(true) }
+          }
+        case .limited:
+          if let top = PlatformBridge.topController() {
+            PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top)
+          }
+          result(true)
+        case .denied, .restricted:
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+          }
+          result(false)
+        case .authorized:
+          result(true)
+        @unknown default:
+          result(false)
+        }
       case "removeIosFolder":
         let path = (call.arguments as? [String: Any])?["path"] as? String ?? ""
         PlatformBridge.removeFolder(path)
@@ -279,8 +359,9 @@ import WidgetKit
         let args = call.arguments as? [String: Any]
         let path = args?["path"] as? String ?? ""
         let index = (args?["index"] as? NSNumber)?.intValue ?? 0
+        let invert = args?["invert"] as? Bool ?? false
         DispatchQueue.global(qos: .userInitiated).async {
-          let rendered = PlatformBridge.renderPdfPage(path: path, index: index)
+          let rendered = PlatformBridge.renderPdfPage(path: path, index: index, invert: invert)
           DispatchQueue.main.async {
             if let rendered {
               result(rendered)
@@ -329,11 +410,40 @@ enum PlatformBridge {
     return document.pageCount
   }
 
+  /// Kept so the next page of the same file does not open the PDF again.
+  private static var drawnPdfPath = ""
+  private static var drawnPdf: PDFDocument?
+
   /// One PDF page as a JPEG, the same way Android's PdfRenderer draws it for PDF → Word:
   /// the page the user sees, scaled up to 1.25 and at most 1200 px on the long side.
-  static func renderPdfPage(path: String, index: Int) -> [String: Any]? {
-    guard let document = PDFDocument(url: URL(fileURLWithPath: path)), !document.isLocked,
-          index >= 0, index < document.pageCount, let page = document.page(at: index) else { return nil }
+  /// [invert] keeps the reader's colour inversion in the saved file.
+  /// APNs token hex from Flutter, so Firebase can be given the sandbox token.
+  static func dataFromHex(_ hex: String) -> Data? {
+    let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, clean.count % 2 == 0 else { return nil }
+    var data = Data(capacity: clean.count / 2)
+    var index = clean.startIndex
+    while index < clean.endIndex {
+      let next = clean.index(index, offsetBy: 2)
+      guard let byte = UInt8(clean[index..<next], radix: 16) else { return nil }
+      data.append(byte)
+      index = next
+    }
+    return data
+  }
+
+  static func renderPdfPage(path: String, index: Int, invert: Bool = false) -> [String: Any]? {
+    let document: PDFDocument
+    if drawnPdfPath == path, let cached = drawnPdf {
+      document = cached
+    } else if let opened = PDFDocument(url: URL(fileURLWithPath: path)) {
+      drawnPdf = opened
+      drawnPdfPath = path
+      document = opened
+    } else {
+      return nil
+    }
+    guard !document.isLocked, index >= 0, index < document.pageCount, let page = document.page(at: index) else { return nil }
     let box: PDFDisplayBox = page.bounds(for: .cropBox).isEmpty ? .mediaBox : .cropBox
     let bounds = page.bounds(for: box)
     let turned = page.rotation == 90 || page.rotation == 270
@@ -342,13 +452,28 @@ enum PlatformBridge {
     guard pageW > 1, pageH > 1 else { return nil }
     let scale = min(1.25, 1200 / max(pageW, pageH))
     let pixels = CGSize(width: max(1, pageW * scale), height: max(1, pageH * scale))
-    let image = page.thumbnail(of: pixels, for: box)
+    let drawn = page.thumbnail(of: pixels, for: box)
+    let image = invert ? invertedPage(drawn) : drawn
     guard let jpeg = image.jpegData(compressionQuality: 0.72) else { return nil }
     return [
       "jpeg": FlutterStandardTypedData(bytes: jpeg),
       "width": pageW,
       "height": pageH,
     ]
+  }
+
+  /// Difference-blend with white flips the page colours and leaves the picture opaque.
+  private static func invertedPage(_ image: UIImage) -> UIImage {
+    let format = UIGraphicsImageRendererFormat()
+    format.opaque = true
+    format.scale = image.scale
+    let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+    return renderer.image { ctx in
+      image.draw(in: CGRect(origin: .zero, size: image.size))
+      ctx.cgContext.setBlendMode(.difference)
+      ctx.cgContext.setFillColor(UIColor.white.cgColor)
+      ctx.cgContext.fill(CGRect(origin: .zero, size: image.size))
+    }
   }
 
   /// Builds a new PDF at `output` from `pages` ({"src": path, "index": 0-based, "rotate": degrees}).
@@ -792,9 +917,11 @@ enum PlatformBridge {
       PlatformBridge.folderPicker = nil
       var granted: String?
       for url in urls {
-        // A folder outside the sandbox only stays readable when this returns true.
-        guard url.startAccessingSecurityScopedResource() else { continue }
-        if let data = PlatformBridge.bookmarkData(for: url) {
+        // Already-open folders return false here. Keep them when a bookmark can still be saved.
+        let accessing = url.startAccessingSecurityScopedResource()
+        let data = PlatformBridge.bookmarkData(for: url)
+        if !accessing && data == nil { continue }
+        if let data {
           var saved = (UserDefaults.standard.array(forKey: PlatformBridge.foldersKey) as? [Data]) ?? []
           saved.removeAll { PlatformBridge.resolve($0)?.url.standardizedFileURL.path == url.standardizedFileURL.path }
           saved.append(data)
@@ -811,6 +938,65 @@ enum PlatformBridge {
     folderPicker = delegate
     picker.delegate = delegate
     top.present(picker, animated: true)
+  }
+
+  /// Files of one type (PDF, Word, Excel, PPT, TXT, images). Each picked file is kept and its
+  /// path is returned so the list can show it and the first one can open.
+  static func pickFiles(extensions: [String], done: @escaping ([String]) -> Void) {
+    guard let top = topController() else {
+      done([])
+      return
+    }
+    let types = extensions.compactMap { UTType(filenameExtension: $0.lowercased()) }
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: types.isEmpty ? [.item] : types, asCopy: false)
+    picker.allowsMultipleSelection = true
+    let delegate = FolderPickerDelegate { urls in
+      PlatformBridge.folderPicker = nil
+      var paths: [String] = []
+      for url in urls {
+        if let path = PlatformBridge.keepPickedFile(url) { paths.append(path) }
+      }
+      done(paths)
+    }
+    folderPicker = delegate
+    picker.delegate = delegate
+    top.present(picker, animated: true)
+  }
+
+  /// Keeps a file the user just opened from Files. A readable security-scoped file stays in place.
+  /// Anything else is copied into the app so it can still be opened and listed.
+  static func keepPickedFile(_ url: URL) -> String? {
+    let accessing = url.startAccessingSecurityScopedResource()
+    let path = url.standardizedFileURL.path
+    if let data = bookmarkData(for: url) {
+      var saved = (UserDefaults.standard.array(forKey: filesKey) as? [Data]) ?? []
+      saved.removeAll { resolve($0)?.url.standardizedFileURL.path == path }
+      saved.append(data)
+      UserDefaults.standard.set(saved, forKey: filesKey)
+      openFiles[path] = url
+      if FileManager.default.isReadableFile(atPath: path) || FileManager.default.fileExists(atPath: path) { return path }
+    }
+    if accessing { url.stopAccessingSecurityScopedResource() }
+    let fm = FileManager.default
+    let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    let dir = docs.appendingPathComponent("library/import", isDirectory: true)
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    var name = url.lastPathComponent.isEmpty ? "document" : url.lastPathComponent
+    if (name as NSString).pathExtension.isEmpty,
+       let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType,
+       let ext = type.preferredFilenameExtension {
+      name += ".\(ext)"
+    }
+    let dest = uniqueURL(in: dir, name: name)
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    do {
+      try fm.copyItem(at: url, to: dest)
+      return dest.path
+    } catch {
+      NSLog("Picked file copy failed: \(error.localizedDescription)")
+      return nil
+    }
   }
 
   /// The picked folders that still exist, with access opened (paths for Flutter).
@@ -873,7 +1059,7 @@ enum PlatformBridge {
 
   /// Files inside the folders the user allowed, read with the security-scoped URL (not a plain path).
   /// Open grants that folder only — iOS has no all-files switch — and every supported file under it
-  /// (8 levels, same as the Android storage walk) is returned for the lists.
+  /// is returned for the lists.
   static func scanPickedFolders(extensions: Set<String>) -> [[String: Any]] {
     _ = folders()
     restoreOpenedFiles()
@@ -882,12 +1068,12 @@ enum PlatformBridge {
     var files: [[String: Any]] = []
     let skip = Set(["library", "signatures", "tpl_images", "tessdata", "Inbox"])
     for root in roots {
-      collect(url: root, extensions: extensions, maxDepth: 8, docs: docs, skip: skip, into: &files)
-      if files.count >= 8000 { break }
+      collect(url: root, extensions: extensions, maxDepth: 20, docs: docs, skip: skip, into: &files)
+      if files.count >= 20000 { break }
     }
     for url in openFiles.values {
       appendFile(url, extensions: extensions, into: &files)
-      if files.count >= 8000 { break }
+      if files.count >= 20000 { break }
     }
     return files
   }
@@ -917,7 +1103,10 @@ enum PlatformBridge {
     if changed { UserDefaults.standard.set(saved, forKey: filesKey) }
   }
 
-  /// One coordinated walk of a granted folder. Hidden app folders under Documents are skipped.
+  /// Walks a granted folder. On My iPhone and iCloud report many real folders with no
+  /// isDirectory flag, so those were skipped and every PDF, Word, Excel, PPT and TXT inside
+  /// them never reached the list. Each level is listed on the security-scoped URL, then with
+  /// a coordinated read when that list is empty.
   private static func collect(
     url: URL,
     extensions: Set<String>,
@@ -926,35 +1115,41 @@ enum PlatformBridge {
     skip: Set<String>,
     into files: inout [[String: Any]]
   ) {
-    if files.count >= 8000 { return }
-    _ = url.startAccessingSecurityScopedResource()
-    var error: NSError?
-    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readURL in
-      let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
-      guard let enumerator = FileManager.default.enumerator(
-        at: readURL,
-        includingPropertiesForKeys: keys,
-        options: [],
-        errorHandler: { _, _ in true }
-      ) else { return }
-      let rootCount = readURL.standardizedFileURL.pathComponents.count
-      for case let item as URL in enumerator {
-        if files.count >= 8000 { break }
-        let depth = item.standardizedFileURL.pathComponents.count - rootCount
+    let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .contentTypeKey]
+    var visited = Set<String>()
+    func walk(_ dir: URL, depth: Int) {
+      if depth > maxDepth || files.count >= 20000 { return }
+      let key = dir.standardizedFileURL.resolvingSymlinksInPath().path
+      if !visited.insert(key).inserted { return }
+      _ = dir.startAccessingSecurityScopedResource()
+      let parent = dir.standardizedFileURL.path
+      for item in childURLs(at: dir, keys: keys) {
+        if files.count >= 20000 { return }
         let name = item.lastPathComponent
+        if name.isEmpty { continue }
         let values = try? item.resourceValues(forKeys: Set(keys))
-        let isDir = values?.isDirectory ?? false
-        if isDir {
-          let parent = item.deletingLastPathComponent().standardizedFileURL.path
-          if name.hasPrefix(".") || depth > maxDepth || (docs != nil && parent == docs && skip.contains(name)) {
-            enumerator.skipDescendants()
-          }
+        if isDirectory(item, values: values) {
+          if name.hasPrefix(".") { continue }
+          if docs != nil && parent == docs && skip.contains(name) { continue }
+          walk(item, depth: depth + 1)
           continue
         }
-        if depth > maxDepth { continue }
         appendFile(item, extensions: extensions, values: values, into: &files)
       }
     }
+    walk(url, depth: 0)
+  }
+
+  /// File-provider folders often omit isDirectory. A missing flag is not "this is a file".
+  /// PowerPoint files are packages, so iPhone reports them as folders and the list skipped them.
+  private static let slideExtensions: Set<String> = ["ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "odp"]
+
+  private static func isDirectory(_ url: URL, values: URLResourceValues?) -> Bool {
+    if slideExtensions.contains(url.pathExtension.lowercased()) { return false }
+    if let flag = values?.isDirectory { return flag }
+    var isDir = ObjCBool(false)
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) { return isDir.boolValue }
+    return false
   }
 
   private static func appendFile(
@@ -963,7 +1158,7 @@ enum PlatformBridge {
     values: URLResourceValues? = nil,
     into files: inout [[String: Any]]
   ) {
-    if files.count >= 8000 { return }
+    if files.count >= 20000 { return }
     var shown = item.lastPathComponent
     var path = item.path
     if shown.hasPrefix(".") {
@@ -1011,14 +1206,14 @@ enum PlatformBridge {
   static func scanForLibrary(extensions: Set<String>, done: @escaping ([[String: Any]]) -> Void) {
     DispatchQueue.global(qos: .userInitiated).async {
       let docs = scanPickedFolders(extensions: extensions)
-      let room = max(0, 8000 - docs.count)
+      let room = max(0, 20000 - docs.count)
       let finish: ([[String: Any]]) -> Void = { photos in
         var all = docs
         var seen = Set(docs.compactMap { $0["path"] as? String })
         for photo in photos {
           guard let path = photo["path"] as? String, seen.insert(path).inserted else { continue }
           all.append(photo)
-          if all.count >= 8000 { break }
+          if all.count >= 20000 { break }
         }
         DispatchQueue.main.async { done(all) }
       }
@@ -1194,6 +1389,50 @@ final class PhotoHub: NSObject, PHPhotoLibraryChangeObserver {
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
       guard gate.claim() else { return }
       done(nil)
+    }
+  }
+
+  /// A JPEG Flutter can draw for a photo-library id or a file on disk. HEIC, HEIF, WebP, GIF,
+  /// BMP and TIFF are included, because the Flutter image decoder rejects several of them.
+  func previewJpeg(path: String, done: @escaping (FlutterStandardTypedData?) -> Void) {
+    let finish: (Data?) -> Void = { data in
+      DispatchQueue.main.async {
+        done(data.map { FlutterStandardTypedData(bytes: $0) })
+      }
+    }
+    if path.hasPrefix("/ph/") {
+      guard let asset = asset(for: path) else {
+        finish(nil)
+        return
+      }
+      let options = PHImageRequestOptions()
+      options.isNetworkAccessAllowed = true
+      options.deliveryMode = .highQualityFormat
+      options.resizeMode = .fast
+      options.version = .current
+      let gate = PhotoOnce()
+      let side = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale * 2
+      let target = CGSize(width: min(side, 4096), height: min(side, 4096))
+      PHImageManager.default().requestImage(for: asset, targetSize: target, contentMode: .aspectFit, options: options) { image, info in
+        let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+        let failed = info?[PHImageErrorKey] != nil || (info?[PHImageCancelledKey] as? Bool) == true
+        if degraded && !failed { return }
+        guard gate.claim() else { return }
+        finish(image?.jpegData(compressionQuality: 0.92))
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+        guard gate.claim() else { return }
+        finish(nil)
+      }
+      return
+    }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let image = UIImage(contentsOfFile: path)
+      if let jpeg = image?.jpegData(compressionQuality: 0.92) {
+        finish(jpeg)
+        return
+      }
+      finish(try? Data(contentsOf: URL(fileURLWithPath: path)))
     }
   }
 
@@ -1388,6 +1627,7 @@ final class IAPStore {
       "revoked": t.revocationDate != nil,
       "upgraded": t.isUpgraded,
       "environment": environment,
+      "offerDiscountType": Self.offerDiscount(from: result.jwsRepresentation),
     ]
   }
 
@@ -1468,6 +1708,8 @@ final class IAPStore {
           waiting[t.id] = t
           var out = payload(verification, t, via: "purchase")
           out["status"] = "success"
+          out["price"] = NSDecimalNumber(decimal: product.price).doubleValue
+          out["currencyCode"] = product.priceFormatStyle.currencyCode
           if let detail = await subscriptionDetail(for: product, transactionId: t.id) {
             out["state"] = detail.state
             if detail.graceExpiresMs > 0 { out["graceExpiresMs"] = detail.graceExpiresMs }
@@ -1682,21 +1924,30 @@ final class IAPStore {
     case .inBillingRetryPeriod: return "inBillingRetryPeriod"
     case .inGracePeriod: return "inGracePeriod"
     case .revoked: return "revoked"
-    @unknown default: return "unknown"
+    default: return "unknown"
     }
+  }
+
+  /// `FREE_TRIAL`, `PAY_AS_YOU_GO`, or `PAY_UP_FRONT` when this transaction is an intro offer.
+  private static func offerDiscount(from jws: String) -> String {
+    guard let object = decodedPayload(from: jws) else { return "" }
+    return object["offerDiscountType"] as? String ?? ""
   }
 
   /// Bundle id inside a JWS StoreKit has already verified. Empty when the payload cannot be read.
   private static func bundleId(from jws: String) -> String {
+    return decodedPayload(from: jws)?["bundleId"] as? String ?? ""
+  }
+
+  private static func decodedPayload(from jws: String) -> [String: Any]? {
     let parts = jws.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count >= 2 else { return "" }
+    guard parts.count >= 2 else { return nil }
     var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     let remainder = payload.count % 4
     if remainder > 0 { payload += String(repeating: "=", count: 4 - remainder) }
     guard let data = Data(base64Encoded: payload),
-          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let id = object["bundleId"] as? String else { return "" }
-    return id
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    return object
   }
 }
 
@@ -1733,6 +1984,174 @@ extension PlatformBridge {
   }
 }
 
+/// Starts Crashlytics on every launch, including a home-screen relaunch, and sends
+/// a crash file left from the previous session. NSLog is used because Device Console
+/// does not show Swift print.
+enum CrashlyticsReport {
+  private static var started = false
+
+  static func activate() {
+    if started { return }
+    started = true
+    NSLog("Crashlytics: activate")
+    // After the first Flutter frame. Reading the saved session on the main thread
+    // deadlocks the next home-screen launch on the launch screen.
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+      reportWhenReady(attempt: 0)
+    }
+  }
+
+  private static func reportWhenReady(attempt: Int) {
+    guard FirebaseApp.app() != nil else {
+      NSLog("Crashlytics: launch firebase=nil attempt=\(attempt)")
+      if attempt < 5 {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+          reportWhenReady(attempt: attempt + 1)
+        }
+      }
+      return
+    }
+    logBundleConfig()
+    report(pass: "launch")
+  }
+
+  /// Writes a fatal on-demand report while the process is still alive. A normal
+  /// record(exceptionModel:) is a non-fatal and does not clear "waiting for a crash".
+  static func recordTestCrash() {
+    if FirebaseApp.app() == nil {
+      FirebaseApp.configure()
+    }
+    logRuntimeIdentity(pass: "test")
+    let crashlytics = Crashlytics.crashlytics()
+    crashlytics.setCrashlyticsCollectionEnabled(true)
+    NSLog("Crashlytics: test isCrashlyticsCollectionEnabled=%@", crashlytics.isCrashlyticsCollectionEnabled ? "yes" : "NO")
+    crashlytics.log("Test Crash (QA)")
+    let model = ExceptionModel(name: "FirebaseCrashlyticsTestCrash", reason: "Test Crash (QA)")
+    model.stackTrace = [StackFrame(symbol: "crashlyticsTestCrash", file: "AppDelegate.swift", line: 115)]
+    if model.responds(to: NSSelectorFromString("setOnDemand:")) {
+      model.setValue(true, forKey: "onDemand")
+    }
+    if model.responds(to: NSSelectorFromString("setIsFatal:")) {
+      model.setValue(true, forKey: "isFatal")
+    }
+    let selector = NSSelectorFromString("recordOnDemandExceptionModel:")
+    if crashlytics.responds(to: selector) {
+      crashlytics.perform(selector, with: model)
+      NSLog("Crashlytics: recordOnDemandExceptionModel called onDemand=yes isFatal=yes")
+    } else {
+      NSLog("Crashlytics: recordOnDemandExceptionModel MISSING; non-fatal record only")
+      crashlytics.record(exceptionModel: model)
+    }
+    logStoredReports(pass: "recorded")
+    crashlytics.sendUnsentReports()
+    NSLog("Crashlytics: test sendUnsentReports called")
+    NSLog("Crashlytics: test watch Device Console for GoogleDataTransport errors and Completed report submission")
+  }
+
+  static func report(pass: String) {
+    guard FirebaseApp.app() != nil else {
+      NSLog("Crashlytics: %@ firebase=nil", pass)
+      return
+    }
+    logRuntimeIdentity(pass: pass)
+    let crashlytics = Crashlytics.crashlytics()
+    crashlytics.setCrashlyticsCollectionEnabled(true)
+    NSLog("Crashlytics: %@ isCrashlyticsCollectionEnabled=%@", pass, crashlytics.isCrashlyticsCollectionEnabled ? "yes" : "NO")
+    // The report manager starts when collection turns on. Read the saved session after that,
+    // still off the main thread so the launch screen can finish.
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+      let crashlytics = Crashlytics.crashlytics()
+      let crashed = crashlytics.didCrashDuringPreviousExecution()
+      NSLog("Crashlytics: %@ previousExecutionCrashed=%@", pass, crashed ? "yes" : "no")
+      logStoredReports(pass: pass)
+      crashlytics.checkForUnsentReports { unsent in
+        NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
+        crashlytics.sendUnsentReports()
+        NSLog("Crashlytics: %@ sendUnsentReports called", pass)
+        NSLog("Crashlytics: %@ watch Device Console for GoogleDataTransport errors and Completed report submission", pass)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
+          crashlytics.checkForUnsentReports { still in
+            NSLog("Crashlytics: %@ unsentReportsAfterUpload=%@", pass, still ? "yes" : "no")
+          }
+          logStoredReports(pass: "\(pass)-afterUpload")
+        }
+      }
+    }
+  }
+
+  /// Bundle and Firebase app the running process is actually using.
+  private static func logRuntimeIdentity(pass: String) {
+    let bundle = Bundle.main.bundleIdentifier ?? "nil"
+    let plistOn = Bundle.main.object(forInfoDictionaryKey: "FirebaseCrashlyticsCollectionEnabled") as? Bool ?? false
+    let app = FirebaseApp.app()
+    let googleAppID = app?.options.googleAppID ?? "nil"
+    let projectID = app?.options.projectID ?? "nil"
+    NSLog("Crashlytics: %@ bundle=%@", pass, bundle)
+    NSLog("Crashlytics: %@ googleAppID=%@", pass, googleAppID)
+    NSLog("Crashlytics: %@ projectID=%@", pass, projectID)
+    NSLog("Crashlytics: %@ plistCollectionEnabled=%@", pass, plistOn ? "yes" : "no")
+    NSLog("Crashlytics: %@ bundleMatch=%@", pass, bundle == "com.ol.documents.reader.docera.offline" ? "yes" : "NO")
+    NSLog("Crashlytics: %@ googleAppIDMatch=%@", pass, googleAppID == "1:690152943967:ios:6f2ee632f170eec4a786ea" ? "yes" : "NO")
+    NSLog("Crashlytics: %@ projectIDMatch=%@", pass, projectID == "documents-reader-your-docsera" ? "yes" : "NO")
+  }
+
+  static func logUnsent(pass: String) {
+    guard FirebaseApp.app() != nil else {
+      NSLog("Crashlytics: %@ unsent firebase=nil", pass)
+      return
+    }
+    Crashlytics.crashlytics().checkForUnsentReports { unsent in
+      NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
+    }
+  }
+
+  /// Reads the plist that was copied into this .app. A mismatch sends the crash to a different Firebase app.
+  private static func logBundleConfig() {
+    guard let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
+          let plist = NSDictionary(contentsOfFile: path) else {
+      NSLog("Crashlytics: GoogleService-Info.plist missing from the app bundle")
+      return
+    }
+    let bundle = plist["BUNDLE_ID"] as? String ?? ""
+    let appId = plist["GOOGLE_APP_ID"] as? String ?? ""
+    let sender = plist["GCM_SENDER_ID"] as? String ?? ""
+    let key = plist["API_KEY"] as? String ?? ""
+    NSLog("Crashlytics: bundle=%@ match=%@", bundle, bundle == "com.ol.documents.reader.docera.offline" ? "yes" : "NO")
+    NSLog("Crashlytics: googleAppId=%@ match=%@", appId, appId == "1:690152943967:ios:6f2ee632f170eec4a786ea" ? "yes" : "NO")
+    NSLog("Crashlytics: senderIdMatch=%@", sender == "690152943967" ? "yes" : "NO")
+    NSLog("Crashlytics: apiKeyPresent=%@", key.isEmpty ? "NO" : "yes")
+  }
+
+  /// Crashlytics keeps an unsent report under Caches. A count that stays above zero was not uploaded.
+  static func logStoredReports(pass: String) {
+    let fm = FileManager.default
+    guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      NSLog("Crashlytics: %@ caches=missing", pass)
+      return
+    }
+    guard let items = try? fm.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) else {
+      NSLog("Crashlytics: %@ caches=unreadable", pass)
+      return
+    }
+    var files = 0
+    for item in items {
+      let name = item.lastPathComponent.lowercased()
+      guard name.contains("crashlytics") || name.contains("google-sdks") || name.contains("com.crashlytics") else { continue }
+      NSLog("Crashlytics: %@ dir=%@", pass, item.lastPathComponent)
+      guard let enumerator = fm.enumerator(at: item, includingPropertiesForKeys: nil) else { continue }
+      for case let file as URL in enumerator {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+        files += 1
+        if files <= 20 {
+          NSLog("Crashlytics: %@ file=%@", pass, file.lastPathComponent)
+        }
+      }
+    }
+    NSLog("Crashlytics: %@ storedFiles=%d", pass, files)
+  }
+}
+
 /// Holds Apple's push token until Firebase can take it, and answers the FCM test button.
 private final class ApnsWait {
   static let shared = ApnsWait()
@@ -1741,10 +2160,13 @@ private final class ApnsWait {
   private var failure: String?
   private var pending: FlutterResult?
   private var generation = 0
+  private var observing = false
+  private var attempts = 0
 
   func register(_ result: @escaping FlutterResult) {
     if let token {
-      apply(token)
+      attempts = 0
+      scheduleWrite()
       result(["ok": true])
       return
     }
@@ -1763,10 +2185,18 @@ private final class ApnsWait {
     }
   }
 
+  func remember(_ deviceToken: Data) {
+    token = deviceToken
+    failure = nil
+    attempts = 0
+    scheduleWrite()
+  }
+
   func didRegister(_ deviceToken: Data) {
     token = deviceToken
     failure = nil
-    apply(deviceToken)
+    attempts = 0
+    scheduleWrite()
     NSLog("FCM_APNS: registered")
     guard let pending else { return }
     self.pending = nil
@@ -1782,9 +2212,36 @@ private final class ApnsWait {
     pending(["ok": false, "error": text])
   }
 
-  private func apply(_ deviceToken: Data) {
-    guard FirebaseApp.app() != nil else { return }
-    Messaging.messaging().setAPNSToken(deviceToken, type: .sandbox)
+  /// Apple's token often arrives before Firebase is configured. Hold it and hand it to FCM once
+  /// Firebase exists. The entitlements use the development APNs environment, including Release;
+  /// marking that token as production makes Firebase refuse it.
+  private func scheduleWrite() {
+    guard let token else { return }
+    if FirebaseApp.app() != nil {
+      Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      // A Release build marks this same development token as production after us.
+      // Firebase then refuses it. Put the sandbox token back once that write has finished.
+      for delay in [1.0, 3.0] {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+          guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
+          Messaging.messaging().setAPNSToken(token, type: .sandbox)
+        }
+      }
+      return
+    }
+    if !observing {
+      observing = true
+      NotificationCenter.default.addObserver(self, selector: #selector(firebaseReady), name: Notification.Name("FIRAppReadyToConfigureSDKNotification"), object: nil)
+    }
+    attempts += 1
+    if attempts > 40 { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+      self?.scheduleWrite()
+    }
+  }
+
+  @objc private func firebaseReady() {
+    scheduleWrite()
   }
 }
 
@@ -1805,36 +2262,52 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(claimFromNotification), name: UIApplication.willResignActiveNotification, object: nil)
     center.addObserver(self, selector: #selector(claimFromNotification), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(claimFromNotification), name: UIScene.didActivateNotification, object: nil)
+    // Firebase installs its own renderer when the app is configured. Take the gate back after that,
+    // or a message is fetched and then never drawn.
+    center.addObserver(self, selector: #selector(firebaseReady), name: Notification.Name("FIRAppReadyToConfigureSDKNotification"), object: nil)
   }
 
   @objc private func claimFromNotification() {
     claim()
   }
 
+  @objc private func firebaseReady() {
+    DispatchQueue.main.async { [weak self] in self?.claim() }
+  }
+
   func setBlocked(_ value: Bool) {
     blocked = value
     claim()
+    if !value {
+      // The card is often created a moment after the splash, and Flutter covers a
+      // window that stays at the normal level. Keep raising it for a few seconds.
+      scheduleLift()
+    }
   }
 
-  private func claim() {
+  func claim() {
     let fiam = InAppMessaging.inAppMessaging()
-    if stock == nil, let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
+    if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent
     }
-    fiam.messageDisplayComponent = self
+    if (fiam.messageDisplayComponent as AnyObject?) !== self {
+      fiam.messageDisplayComponent = self
+    }
     if !blocked {
       flush()
     }
   }
 
   func displayMessage(_ messageForDisplay: InAppMessagingDisplayMessage, displayDelegate: InAppMessagingDisplayDelegate) {
-    if blocked {
+    if blocked || stock == nil {
       if waitingMessage == nil {
         waitingMessage = messageForDisplay
         waitingDelegate = displayDelegate
       } else {
-        displayDelegate.messageDismissed(messageForDisplay, dismissType: .unspecified)
+        displayDelegate.messageDismissed?(messageForDisplay, dismissType: .unspecified)
       }
+      if stock == nil { claim() }
       return
     }
     present(messageForDisplay, displayDelegate)
@@ -1848,15 +2321,129 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
   }
 
   private func present(_ message: InAppMessagingDisplayMessage, _ delegate: InAppMessagingDisplayDelegate) {
+    guard let stock else {
+      waitingMessage = message
+      waitingDelegate = delegate
+      return
+    }
     let gate = FiamActionGate(inner: delegate) { [weak self] in
       self?.liveGate = nil
     }
     liveGate = gate
-    if let stock {
-      stock.displayMessage(message, displayDelegate: gate)
-    } else {
-      delegate.messageDismissed(message, dismissType: .unspecified)
+    stock.displayMessage(message, displayDelegate: gate)
+    NSLog("FIAM: presenting")
+    scheduleLift()
+  }
+
+  private var liftTicks = 0
+
+  /// Raise the message for a few seconds. Image cards add their window after the first paint.
+  private func scheduleLift() {
+    liftTicks = 16
+    liftMessageWindows()
+    tickLift()
+  }
+
+  private func tickLift() {
+    guard liftTicks > 0 else { return }
+    liftTicks -= 1
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+      guard let self else { return }
+      self.liftMessageWindows()
+      self.tickLift()
     }
+  }
+
+  /// Firebase draws the card in its own window. Raise that window above the Flutter view.
+  private func liftMessageWindows() {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let foreground = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    for scene in scenes {
+      for window in scene.windows where isMessageWindow(window) {
+        if window.windowScene == nil {
+          window.windowScene = foreground
+        }
+        window.windowLevel = .alert + 1
+        window.isHidden = false
+      }
+    }
+  }
+
+  private func isMessageWindow(_ window: UIWindow) -> Bool {
+    let windowName = String(describing: type(of: window))
+    let rootName = window.rootViewController.map { String(describing: type(of: $0)) } ?? ""
+    return [windowName, rootName].contains { name in
+      name.contains("FIRIAM") || name.contains("InAppMessaging") || name.contains("IAMRendering")
+    }
+  }
+}
+
+/// The messaging plugin misses launch when the Flutter engine starts afterwards, so a
+/// foreground push has no delegate and iOS shows nothing. Install that setup once, then
+/// show a banner. iOS 14+ ignores the alert-only option the plugin sets.
+final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
+  static let shared = PushPresent()
+  private var next: UNUserNotificationCenterDelegate?
+
+  static func installAfterPlugins() {
+    DispatchQueue.main.async {
+      shared.install()
+    }
+  }
+
+  /// Local notifications replace this delegate after launch. Take it back, or a remote
+  /// push in the foreground is handed to a handler that never tells iOS to show it.
+  private func install() {
+    UIApplication.shared.registerForRemoteNotifications()
+    let center = UNUserNotificationCenter.current()
+    if center.delegate == nil {
+      NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
+    }
+    if center.delegate === self { return }
+    next = center.delegate
+    center.delegate = self
+  }
+
+  private func isLocalNotification(_ notification: UNNotification) -> Bool {
+    notification.request.content.userInfo["NotificationId"] != nil
+  }
+
+  private func isMessagingPlugin(_ delegate: UNUserNotificationCenterDelegate) -> Bool {
+    let name = String(describing: type(of: delegate))
+    return name.contains("FirebaseMessaging") || name.contains("FLTFirebaseMessaging")
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    // A local reminder keeps its own presentation. A remote push must show a banner:
+    // iOS 14 and later ignores the alert-only option, and the local-notification
+    // handler returns without calling this completion for a remote push.
+    if isLocalNotification(notification), let next, next !== self {
+      next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+      return
+    }
+    completionHandler([.banner, .list, .sound])
+    guard let next, next !== self, !isMessagingPlugin(next) else { return }
+    next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: { _ in })
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    if isLocalNotification(response.notification), let next, next !== self {
+      next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+      return
+    }
+    guard let next, next !== self, !isMessagingPlugin(next) else {
+      completionHandler()
+      return
+    }
+    next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
   }
 }
 
@@ -1871,25 +2458,123 @@ final class FiamActionGate: NSObject, InAppMessagingDisplayDelegate {
   }
 
   func impressionDetected(for inAppMessage: InAppMessagingDisplayMessage) {
-    inner.impressionDetected(for: inAppMessage)
+    inner.impressionDetected?(for: inAppMessage)
   }
 
   func messageClicked(_ inAppMessage: InAppMessagingDisplayMessage, with action: InAppMessagingAction) {
     if action.actionURL == nil {
-      inner.messageDismissed(inAppMessage, dismissType: .userTapClose)
+      inner.messageDismissed?(inAppMessage, dismissType: .typeUserTapClose)
       finished()
       return
     }
-    inner.messageClicked(inAppMessage, with: action)
+    inner.messageClicked?(inAppMessage, with: action)
   }
 
   func messageDismissed(_ inAppMessage: InAppMessagingDisplayMessage, dismissType: InAppMessagingDismissType) {
-    inner.messageDismissed(inAppMessage, dismissType: dismissType)
+    inner.messageDismissed?(inAppMessage, dismissType: dismissType)
     finished()
   }
 
   func displayError(for inAppMessage: InAppMessagingDisplayMessage, error: Error) {
     inner.displayError?(for: inAppMessage, error: error)
     finished()
+  }
+}
+
+/// Advanced native ad for the file conversion result. Same pieces as the Android result:
+/// Ad label, media, icon, headline, body, and the action button. Hidden by Flutter when it does not load.
+final class ResultNativeFactory: NSObject, FLTNativeAdFactory {
+  func createNativeAd(_ nativeAd: NativeAd, customOptions: [AnyHashable: Any]? = nil) -> NativeAdView? {
+    let dark = (customOptions?["dark"] as? NSNumber)?.boolValue ?? (customOptions?["dark"] as? Bool ?? false)
+    let view = ResultNativeLayout(dark: dark)
+    view.bind(nativeAd)
+    return view
+  }
+}
+
+final class ResultNativeLayout: NativeAdView {
+  private let badge = UILabel()
+  private let media = MediaView()
+  private let iconImage = UIImageView()
+  private let headlineLabel = UILabel()
+  private let bodyLabel = UILabel()
+  private let actionButton = UIButton(type: .system)
+
+  init(dark: Bool) {
+    super.init(frame: .zero)
+    let card = dark ? UIColor(red: 0.086, green: 0.125, blue: 0.125, alpha: 1) : UIColor.white
+    let ink = dark ? UIColor(red: 0.886, green: 0.910, blue: 0.941, alpha: 1) : UIColor(red: 0.122, green: 0.161, blue: 0.200, alpha: 1)
+    let muted = dark ? UIColor(red: 0.580, green: 0.639, blue: 0.722, alpha: 1) : UIColor(red: 0.392, green: 0.455, blue: 0.545, alpha: 1)
+    backgroundColor = card
+    layer.cornerRadius = 12
+    clipsToBounds = true
+
+    badge.text = "Ad"
+    badge.font = .systemFont(ofSize: 10, weight: .medium)
+    badge.textColor = .white
+    badge.backgroundColor = UIColor(white: 0.15, alpha: 1)
+    badge.textAlignment = .center
+    badge.layer.cornerRadius = 3
+    badge.clipsToBounds = true
+
+    media.contentMode = .scaleAspectFill
+    media.clipsToBounds = true
+
+    iconImage.contentMode = .scaleAspectFit
+    iconImage.layer.cornerRadius = 6
+    iconImage.clipsToBounds = true
+
+    headlineLabel.font = .systemFont(ofSize: 14, weight: .medium)
+    headlineLabel.textColor = ink
+    headlineLabel.numberOfLines = 1
+
+    bodyLabel.font = .systemFont(ofSize: 12)
+    bodyLabel.textColor = muted
+    bodyLabel.numberOfLines = 2
+
+    actionButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+    actionButton.setTitleColor(UIColor(red: 0.059, green: 0.463, blue: 0.431, alpha: 1), for: .normal)
+    actionButton.backgroundColor = UIColor(red: 1, green: 0.94, blue: 0.90, alpha: 1)
+    actionButton.layer.cornerRadius = 8
+    actionButton.isUserInteractionEnabled = false
+
+    for item in [badge, media, iconImage, headlineLabel, bodyLabel, actionButton] {
+      item.translatesAutoresizingMaskIntoConstraints = true
+      addSubview(item)
+    }
+    mediaView = media
+    iconView = iconImage
+    headlineView = headlineLabel
+    bodyView = bodyLabel
+    callToActionView = actionButton
+  }
+
+  required init?(coder: NSCoder) {
+    return nil
+  }
+
+  func bind(_ nativeAd: NativeAd) {
+    headlineLabel.text = nativeAd.headline
+    bodyLabel.text = nativeAd.body
+    bodyLabel.isHidden = nativeAd.body == nil
+    iconImage.image = nativeAd.icon?.image
+    iconImage.isHidden = nativeAd.icon == nil
+    let action = nativeAd.callToAction
+    actionButton.setTitle(action, for: .normal)
+    actionButton.isHidden = action == nil
+    self.nativeAd = nativeAd
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let width = bounds.width
+    badge.frame = CGRect(x: 12, y: 12, width: 28, height: 16)
+    media.frame = CGRect(x: 12, y: 36, width: max(0, width - 24), height: 140)
+    let rowY: CGFloat = 186
+    iconImage.frame = CGRect(x: 12, y: rowY, width: 40, height: 40)
+    let textX: CGFloat = iconImage.isHidden ? 12 : 62
+    headlineLabel.frame = CGRect(x: textX, y: rowY, width: max(0, width - textX - 12), height: 18)
+    bodyLabel.frame = CGRect(x: textX, y: rowY + 20, width: max(0, width - textX - 12), height: 32)
+    actionButton.frame = CGRect(x: 12, y: 236, width: max(0, width - 24), height: 40)
   }
 }

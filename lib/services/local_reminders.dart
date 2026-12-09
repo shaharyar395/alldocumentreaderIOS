@@ -263,24 +263,41 @@ class LocalReminders {
     final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
     final before = await ios?.checkPermissions();
     final asked = before?.isEnabled == true;
-    if (track && !asked) {
-      await _log(event: 'notification_permission_requested', kind: 'permission', id: 0, status: 'requested', action: 'requested');
-    }
-    final granted = await ios?.requestPermissions(alert: true, badge: false, sound: true) == true;
     final prefs = await SharedPreferences.getInstance();
     final previous = prefs.getString('local_perm');
+    final attempt = previous == null ? 1 : 2;
+    final willPrompt = !asked && previous == null;
+    if (track && willPrompt) {
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: 'prompt_shown',
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+      );
+    }
+    final granted = await ios?.requestPermissions(alert: true, badge: false, sound: true) == true;
     final status = granted ? 'granted' : 'denied';
     if (previous != null && previous != status) {
-      await _log(event: 'notification_settings_changed', kind: 'permission', id: 0, status: status, action: status);
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: status,
+        trigger: 'settings',
+        popup: 'settings_redirect_popup',
+        attempt: attempt,
+        feature: 'general_navigation',
+      );
     }
     await prefs.setString('local_perm', status);
-    if (track && !asked) {
-      await _log(
-        event: granted ? 'notification_permission_granted' : 'notification_permission_denied',
-        kind: 'permission',
-        id: 0,
+    if (track && willPrompt) {
+      IosAnalytics.permission(
+        type: 'notifications',
         status: status,
-        action: status,
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
       );
     }
     if (!granted) await _cancelStored(prefs);
@@ -297,14 +314,14 @@ class LocalReminders {
     if (!enabled) {
       // Never asked yet: don't mark it denied, and don't schedule.
       if (previous == 'granted') {
-        await _log(event: 'notification_settings_changed', kind: 'permission', id: 0, status: 'denied', action: 'denied');
+        IosAnalytics.permission(type: 'notifications', status: 'denied', trigger: 'settings', popup: 'settings_redirect_popup', feature: 'general_navigation');
         await prefs.setString('local_perm', 'denied');
         await _cancelStored(prefs);
       }
       return;
     }
     if (previous != null && previous != 'granted') {
-      await _log(event: 'notification_settings_changed', kind: 'permission', id: 0, status: 'granted', action: 'granted');
+      IosAnalytics.permission(type: 'notifications', status: 'granted', trigger: 'settings', popup: 'settings_redirect_popup', feature: 'general_navigation');
     }
     if (previous != 'granted') await prefs.setString('local_perm', 'granted');
     final now = DateTime.now().millisecondsSinceEpoch;

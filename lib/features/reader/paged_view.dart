@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
+import 'file_zoom.dart';
 
 /// Current page of a [PagedView] and jumps to a page (Go to page, search results, slider).
 class PagedController extends ChangeNotifier {
@@ -89,6 +90,8 @@ class _PagedViewState extends State<PagedView> {
   double _lastWidth = -1;
 
   bool _sliderOn = false;
+  double? _frozenScroll;
+  double? _frozenPage;
   bool _shownOnce = false;
   Timer? _hideTimer;
   bool _dragging = false;
@@ -144,6 +147,23 @@ class _PagedViewState extends State<PagedView> {
   void _onZoom() {
     final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.01;
     if (zoomed != _zoomed && mounted) setState(() => _zoomed = zoomed);
+  }
+
+  void _holdScroll() {
+    if (!widget.horizontal && _scroll.hasClients) {
+      _frozenScroll ??= _scroll.offset;
+      if ((_scroll.offset - _frozenScroll!).abs() > 0.5) _scroll.jumpTo(_frozenScroll!);
+    }
+    final pager = _pager;
+    if (widget.horizontal && pager != null && pager.hasClients) {
+      _frozenPage ??= pager.offset;
+      if ((pager.offset - _frozenPage!).abs() > 0.5) pager.jumpTo(_frozenPage!);
+    }
+  }
+
+  void _releaseScroll() {
+    _frozenScroll = null;
+    _frozenPage = null;
   }
 
   void _toggleZoom() {
@@ -419,16 +439,17 @@ class _PagedViewState extends State<PagedView> {
         return Stack(
           children: [
             Positioned.fill(
-              child: GestureDetector(
+              child: FileZoom(
+                controller: _zoom,
+                maxScale: 5,
                 onTap: widget.onTap,
-                onDoubleTapDown: (details) => _tapAt = details.localPosition,
-                onDoubleTap: _toggleZoom,
-                child: InteractiveViewer(
-                  transformationController: _zoom,
-                  minScale: 1,
-                  maxScale: 5,
-                  child: widget.horizontal ? _pages() : _list(),
-                ),
+                onDoubleTap: (position) {
+                  _tapAt = position;
+                  _toggleZoom();
+                },
+                holdScroll: _holdScroll,
+                releaseScroll: _releaseScroll,
+                child: widget.horizontal ? _pages() : _list(),
               ),
             ),
             if (!widget.horizontal)

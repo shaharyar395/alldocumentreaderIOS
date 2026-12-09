@@ -13,7 +13,7 @@ import 'platform_bridge.dart';
 
 /// Firebase Cloud Messaging on iOS, like the Android app's push package (1.0.75):
 /// - asks for notification permission once (the same prompt as the local reminders) and logs
-///   notification_permission_requested / _granted / _denied;
+///   permission_event;
 /// - joins the "all_users" topic so a campaign from the Firebase console reaches every install;
 /// - logs notification_received (app in front: iOS shows the banner too) and notification_opened
 ///   (tapped, also when the tap launched the app), with the Android parameters.
@@ -43,39 +43,55 @@ class PushNotifications {
       final messaging = FirebaseMessaging.instance;
       final before = await messaging.getNotificationSettings();
       final asking = before.authorizationStatus == AuthorizationStatus.notDetermined;
+      final prefs = await SharedPreferences.getInstance();
+      final previous = prefs.getString('push_perm');
+      final attempt = previous == null ? 1 : 2;
       if (asking) {
-        _event('notification_permission_requested', type: 'firebase', category: 'permission', title: 'Notifications', id: 'permission', campaign: 'none', status: 'requested', action: 'requested');
+        IosAnalytics.permission(
+          type: 'notifications',
+          status: 'prompt_shown',
+          trigger: 'auto_on_launch',
+          popup: 'system_dialog',
+          attempt: attempt,
+          feature: 'general_navigation',
+        );
       }
       // one system prompt for both: the local reminders' request (alert + sound)
       final grantedLocal = await LocalReminders.requestPermission(track: false);
+      // Registers this device with APNs again after the person allows alerts.
+      // The local request alone does not hand the token to FCM.
+      await messaging.requestPermission(alert: true, badge: true, sound: true);
       final after = await messaging.getNotificationSettings();
       final granted = grantedLocal ||
           after.authorizationStatus == AuthorizationStatus.authorized ||
           after.authorizationStatus == AuthorizationStatus.provisional;
-      final prefs = await SharedPreferences.getInstance();
-      final previous = prefs.getString('push_perm');
       final status = granted ? 'granted' : 'denied';
-      if (previous != null && previous != status) {
-        _event('notification_settings_changed', type: 'firebase', category: 'permission', title: 'Notifications', id: 'permission', campaign: 'none', status: status, action: status);
+      if (previous != null && previous != status && !asking) {
+        IosAnalytics.permission(
+          type: 'notifications',
+          status: status,
+          trigger: 'settings',
+          popup: 'settings_redirect_popup',
+          attempt: attempt,
+          feature: 'general_navigation',
+        );
       }
       await prefs.setString('push_perm', status);
-      if (asking && after.authorizationStatus != AuthorizationStatus.notDetermined) {
-        _event(
-          granted ? 'notification_permission_granted' : 'notification_permission_denied',
-          type: 'firebase',
-          category: 'permission',
-          title: 'Notifications',
-          id: 'permission',
-          campaign: 'none',
+      if (asking) {
+        IosAnalytics.permission(
+          type: 'notifications',
           status: status,
-          action: status,
+          trigger: 'auto_on_launch',
+          popup: 'system_dialog',
+          attempt: attempt,
+          feature: 'general_navigation',
         );
       }
       await _start(messaging);
       await LocalReminders.onRealOpen();
     } catch (error) {
       debugPrint('push: $error');
-      _event('notification_delivery_failed', type: 'firebase', category: 'push', title: 'Notifications', id: 'setup', campaign: 'none', status: 'failed', action: 'none');
+      IosAnalytics.appError('push', 'delivery_failed', fatal: false, trigger: 'auto_on_launch');
     }
   }
 
@@ -83,8 +99,8 @@ class PushNotifications {
     if (_started) return;
     _started = true;
     _version = await PlatformBridge.appVersion() ?? '';
-    // a push while the app is in front: show it like in the background
-    await messaging.setForegroundNotificationPresentationOptions(alert: true, sound: true);
+    // a push while the app is in front: banner, list, and sound
+    await messaging.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
     FirebaseMessaging.onMessage.listen((message) async {
       if (!await _markOnce(_receivedKey, message)) return;
       _log('notification_received', message, status: 'received', action: 'none');
@@ -97,6 +113,7 @@ class PushNotifications {
     });
     final initial = await messaging.getInitialMessage();
     if (initial != null) await _opened(initial);
+    await PlatformBridge.refreshNotificationDisplay();
     unawaited(_subscribe(messaging));
   }
 
@@ -152,6 +169,8 @@ class PushNotifications {
       try {
         final apns = await messaging.getAPNSToken();
         if (apns != null) {
+          await PlatformBridge.useSandboxApns(apns);
+          await PlatformBridge.refreshNotificationDisplay();
           await messaging.subscribeToTopic(topic);
           return;
         }

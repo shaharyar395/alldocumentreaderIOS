@@ -11,7 +11,8 @@ import 'package:flutter/foundation.dart';
 /// - `enable_ads` (true): every format, including app open and rewarded. False turns every ad off.
 ///   App open follows this switch, not the interstitial switch. The banner also follows `banner_ads`.
 /// - `enable_test_ads` (false): kept for the console. It does not change which units are requested.
-///   Every build requests this app's production units. A failed request stays on those units.
+///   An App Store install requests the production units. Xcode and TestFlight request Google's
+///   demo units, and a failed request stays on the units for that install.
 /// - `banner_ads` / `native_ads` / `interstitial_ads` (true): that format.
 /// - `file_type_ad_cooldown_sec` (30): seconds between the All files file-type ads (0 … 86 400).
 class AdRemoteConfig {

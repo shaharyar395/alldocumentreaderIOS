@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,12 +20,21 @@ import 'services/billing_service.dart';
 import 'services/in_app_messages.dart';
 import 'services/ios_analytics.dart';
 import 'services/ios_growth.dart';
+import 'services/platform_bridge.dart';
 import 'services/push_notifications.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+    if (Firebase.apps.isEmpty) await Firebase.initializeApp();
+    // Collection stays off until the first frame. Turning it on here reads a saved
+    // crash on the main thread and the next home-screen open stays on the launch screen.
+    FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
+    PlatformDispatcher.instance.onError = (error, stack) {
+      FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+      return true;
+    };
   }
   await IosGrowth.start();
   // ad switches from Firebase Remote Config (Android 1.0.75); fetches in the background
@@ -40,4 +53,9 @@ Future<void> main() async {
   await IosAnalytics.bindUser(settings);
   settings.addListener(() => IosAnalytics.bindUser(settings));
   runApp(AllDocApp(settings: settings, library: library, ads: ads, billing: billing));
+  if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(PlatformBridge.crashlyticsSendReports());
+    });
+  }
 }

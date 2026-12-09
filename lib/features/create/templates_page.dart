@@ -38,8 +38,7 @@ Future<void> openTemplateEditor(BuildContext context, String id) async {
     }
   }
   if (!context.mounted) return;
-  IosAnalytics.log('templates_pick_tapped', {'template': template.id, 'category': template.category.name});
-  IosAnalytics.log('${template.id}_selected', {'template': template.id, 'category': template.category.name});
+  IosAnalytics.select(template.id, contentType: 'card', selectionValue: template.category.name, screen: 'templates', feature: 'templates');
   final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => TemplateEditorPage(template: template)));
   if (saved == true && context.mounted) showToast(context, S.of(context).t('savedSuccessfully'));
 }
@@ -153,7 +152,7 @@ class _TemplatesPageState extends State<TemplatesPage> with SingleTickerProvider
               indicator: _TabIndicator(nc.primary),
               onTap: (index) {
                 final category = TplCategory.values[index];
-                IosAnalytics.log('${category.name}_templates_tapped', {'category': category.name, 'screen': 'templates'});
+                IosAnalytics.select(category.name, contentType: 'chip', selectionValue: category.name, screen: 'templates', feature: 'templates');
                 _jumpTo(category);
               },
               tabs: [
