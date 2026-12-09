@@ -22,9 +22,12 @@ import WidgetKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // TODO: QA_DEBUG_VIEW - Remove before App Store production release
+    // TODO: QA_DEBUG_VIEW - Remove before App Store production release.
+    // Persists for a home-screen launch. The scheme's -FIRDebugEnabled argument
+    // is only present when Xcode itself starts the app.
     UserDefaults.standard.set(true, forKey: "/google/firebase/debug_mode")
     UserDefaults.standard.set(true, forKey: "/google/measurement/debug_mode")
+    FirebaseConfiguration.shared.setLoggerLevel(.debug)
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
     let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -32,6 +35,7 @@ import WidgetKit
     // installs its crash handler last and this gate can keep the in-app message renderer.
     FiamGate.shared.install()
     UIApplication.shared.registerForRemoteNotifications()
+    CrashlyticsReport.activate()
     return launched
   }
 
@@ -103,12 +107,20 @@ import WidgetKit
         }
         result(nil)
       case "crashlyticsTestCrash":
-        // Thrown off the method channel. Flutter catches the plugin's crash() exception,
-        // and a Dart kill does not reach the Crashlytics handler.
+        // fatalError and a Dart kill are signals. Flutter owns those, so the process
+        // dies and Crashlytics never writes a report. An uncaught exception is the
+        // path Crashlytics records. It is raised off this method channel because
+        // Flutter catches the plugin crash() exception.
         result(nil)
-        DispatchQueue.main.async {
-          Crashlytics.crashlytics().log("Test Crash (QA)")
-          fatalError("Test Crash (QA)")
+        DispatchQueue.global(qos: .userInitiated).async {
+          let crashlytics = Crashlytics.crashlytics()
+          crashlytics.setCrashlyticsCollectionEnabled(true)
+          crashlytics.log("Test Crash (QA)")
+          NSException(
+            name: NSExceptionName("FirebaseCrashlyticsTestCrash"),
+            reason: "Test Crash (QA)",
+            userInfo: nil
+          ).raise()
         }
       case "deviceInfo":
         // for the Feedback e-mail: "iOS 17.5 · iPhone15,2" (like Android's version + model line)
@@ -1964,6 +1976,33 @@ extension PlatformBridge {
   }
 }
 
+/// Logs whether the last session wrote a crash file, and sends it. Flutter starts
+/// before Dart turns collection on; this runs after that so a report is not left on disk.
+enum CrashlyticsReport {
+  static func activate() {
+    if FirebaseApp.app() == nil {
+      NotificationCenter.default.addObserver(forName: Notification.Name("FIRAppReadyToConfigureSDKNotification"), object: nil, queue: .main) { _ in
+        report()
+      }
+      return
+    }
+    report()
+  }
+
+  private static func report() {
+    let crashlytics = Crashlytics.crashlytics()
+    crashlytics.setCrashlyticsCollectionEnabled(true)
+    let crashed = crashlytics.didCrashDuringPreviousExecution()
+    NSLog("Crashlytics: previousExecutionCrashed=%@", crashed ? "yes" : "no")
+    crashlytics.checkForUnsentReports { unsent in
+      NSLog("Crashlytics: unsentReports=%@", unsent ? "yes" : "no")
+      if unsent {
+        crashlytics.sendUnsentReports()
+      }
+    }
+  }
+}
+
 /// Holds Apple's push token until Firebase can take it, and answers the FCM test button.
 private final class ApnsWait {
   static let shared = ApnsWait()
@@ -2031,9 +2070,13 @@ private final class ApnsWait {
     guard let token else { return }
     if FirebaseApp.app() != nil {
       Messaging.messaging().setAPNSToken(token, type: .sandbox)
-      DispatchQueue.main.async { [weak self] in
-        guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
-        Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      // A Release build marks this same development token as production after us.
+      // Firebase then refuses it. Put the sandbox token back once that write has finished.
+      for delay in [1.0, 3.0] {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+          guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
+          Messaging.messaging().setAPNSToken(token, type: .sandbox)
+        }
       }
       return
     }
@@ -2192,24 +2235,33 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
 final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
   static let shared = PushPresent()
   private var next: UNUserNotificationCenterDelegate?
-  private var installed = false
 
   static func installAfterPlugins() {
     DispatchQueue.main.async {
-      let center = UNUserNotificationCenter.current()
-      if center.delegate == nil {
-        NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
-      }
       shared.install()
     }
   }
 
+  /// Local notifications replace this delegate after launch. Take it back, or a remote
+  /// push in the foreground is handed to a handler that never tells iOS to show it.
   private func install() {
+    UIApplication.shared.registerForRemoteNotifications()
     let center = UNUserNotificationCenter.current()
-    if installed || center.delegate === self { return }
+    if center.delegate == nil {
+      NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
+    }
+    if center.delegate === self { return }
     next = center.delegate
     center.delegate = self
-    installed = true
+  }
+
+  private func isLocalNotification(_ notification: UNNotification) -> Bool {
+    notification.request.content.userInfo["NotificationId"] != nil
+  }
+
+  private func isMessagingPlugin(_ delegate: UNUserNotificationCenterDelegate) -> Bool {
+    let name = String(describing: type(of: delegate))
+    return name.contains("FirebaseMessaging") || name.contains("FLTFirebaseMessaging")
   }
 
   func userNotificationCenter(
@@ -2217,18 +2269,16 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
-    let show: (UNNotificationPresentationOptions) -> Void = { options in
-      var shown = options
-      shown.insert(.banner)
-      shown.insert(.list)
-      shown.insert(.sound)
-      completionHandler(shown)
+    // A local reminder keeps its own presentation. A remote push must show a banner:
+    // iOS 14 and later ignores the alert-only option, and the local-notification
+    // handler returns without calling this completion for a remote push.
+    if isLocalNotification(notification), let next, next !== self {
+      next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+      return
     }
-    if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
-      next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: show)
-    } else {
-      show([.banner, .list, .sound])
-    }
+    completionHandler([.banner, .list, .sound])
+    guard let next, next !== self, !isMessagingPlugin(next) else { return }
+    next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: { _ in })
   }
 
   func userNotificationCenter(
@@ -2236,11 +2286,15 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
+    if isLocalNotification(response.notification), let next, next !== self {
       next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
-    } else {
-      completionHandler()
+      return
     }
+    guard let next, next !== self, !isMessagingPlugin(next) else {
+      completionHandler()
+      return
+    }
+    next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
   }
 }
 

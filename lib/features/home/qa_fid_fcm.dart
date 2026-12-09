@@ -45,8 +45,8 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
-  /// A native fatal error. recordError stays in the app as a logged exception, and
-  /// Flutter catches the plugin crash() call, so neither one opens this Firebase page.
+  /// An uncaught native exception. fatalError is a signal Flutter handles itself,
+  /// so the app closes and Crashlytics never stores a report.
   Future<void> _testCrash() async {
     IosAnalytics.rememberAction('btn_test_crash');
     await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');

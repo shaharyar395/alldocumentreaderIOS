@@ -58,6 +58,9 @@ class PushNotifications {
       }
       // one system prompt for both: the local reminders' request (alert + sound)
       final grantedLocal = await LocalReminders.requestPermission(track: false);
+      // Registers this device with APNs again after the person allows alerts.
+      // The local request alone does not hand the token to FCM.
+      await messaging.requestPermission(alert: true, badge: true, sound: true);
       final after = await messaging.getNotificationSettings();
       final granted = grantedLocal ||
           after.authorizationStatus == AuthorizationStatus.authorized ||
@@ -96,8 +99,8 @@ class PushNotifications {
     if (_started) return;
     _started = true;
     _version = await PlatformBridge.appVersion() ?? '';
-    // a push while the app is in front: show it like in the background
-    await messaging.setForegroundNotificationPresentationOptions(alert: true, sound: true);
+    // a push while the app is in front: banner, list, and sound
+    await messaging.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
     FirebaseMessaging.onMessage.listen((message) async {
       if (!await _markOnce(_receivedKey, message)) return;
       _log('notification_received', message, status: 'received', action: 'none');
