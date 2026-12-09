@@ -28,10 +28,8 @@ Future<void> main() async {
   if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
-    await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
-    // Must not be awaited. The native call reads a saved crash and would block runApp,
-    // which leaves the second home-screen launch on the splash screen.
-    unawaited(PlatformBridge.crashlyticsSendReports());
+    // Collection stays off until the first frame. Turning it on here reads a saved
+    // crash on the main thread and the next home-screen open stays on the launch screen.
     FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
     PlatformDispatcher.instance.onError = (error, stack) {
       FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
@@ -55,4 +53,9 @@ Future<void> main() async {
   await IosAnalytics.bindUser(settings);
   settings.addListener(() => IosAnalytics.bindUser(settings));
   runApp(AllDocApp(settings: settings, library: library, ads: ads, billing: billing));
+  if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(PlatformBridge.crashlyticsSendReports());
+    });
+  }
 }

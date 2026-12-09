@@ -28,7 +28,7 @@ class IosGrowth {
       if (Firebase.apps.isEmpty) await Firebase.initializeApp();
       // The downloaded plist had collection off. Turn it on so these events are stored.
       await FirebaseAnalytics.instance.setAnalyticsCollectionEnabled(true);
-      await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
+      // Crashlytics collection is turned on natively after the first frame.
       // Flutter framework errors and uncaught async errors on iOS.
       FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
       PlatformDispatcher.instance.onError = (error, stack) {

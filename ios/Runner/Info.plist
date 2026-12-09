@@ -7,7 +7,7 @@
 	<key>FirebaseAutomaticScreenReportingEnabled</key>
 	<false/>
 	<key>FirebaseCrashlyticsCollectionEnabled</key>
-	<true/>
+	<false/>
 	<key>FirebaseInAppMessagingAutomaticDataCollectionEnabled</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

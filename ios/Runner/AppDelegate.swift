@@ -22,6 +22,11 @@ import WidgetKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // A previous launch turned collection on, and that choice is remembered.
+    // With it on, Crashlytics reads the saved session on the main thread inside
+    // Firebase startup and the next home-screen open never leaves the launch screen.
+    // The plist default is off. Collection is turned on after the first frame.
+    UserDefaults.standard.removeObject(forKey: "firebase_crashlytics_collection_enabled")
     // TODO: QA_DEBUG_VIEW - Remove before App Store production release.
     // Persists for a home-screen launch. The scheme's -FIRDebugEnabled argument
     // is only present when Xcode itself starts the app.
@@ -35,9 +40,6 @@ import WidgetKit
     // installs its crash handler last and this gate can keep the in-app message renderer.
     FiamGate.shared.install()
     UIApplication.shared.registerForRemoteNotifications()
-    // After this method returns. A saved crash processed here waits on the main
-    // thread and the launch screen never goes away.
-    CrashlyticsReport.activate()
     return launched
   }
 
@@ -110,14 +112,15 @@ import WidgetKit
         result(nil)
       case "crashlyticsTestCrash":
         // Apple's crash reporter can close the app without Crashlytics writing a report.
-        // Record the fatal exception first and leave the process up long enough for the
-        // upload, then raise the same exception.
+        // Record a fatal on-demand report first and leave the process up long enough for
+        // GoogleDataTransport to send it, then raise the same exception.
         result(nil)
         DispatchQueue.global(qos: .userInitiated).async {
           CrashlyticsReport.recordTestCrash()
-          NSLog("Crashlytics: waiting 8s for the report upload")
-          Thread.sleep(forTimeInterval: 8)
+          NSLog("Crashlytics: waiting 12s for the report upload")
+          Thread.sleep(forTimeInterval: 12)
           CrashlyticsReport.logStoredReports(pass: "beforeExit")
+          CrashlyticsReport.logUnsent(pass: "beforeExit")
           NSException(
             name: NSExceptionName("FirebaseCrashlyticsTestCrash"),
             reason: "Test Crash (QA)",
@@ -1991,8 +1994,8 @@ enum CrashlyticsReport {
     if started { return }
     started = true
     NSLog("Crashlytics: activate")
-    // Firebase is started from Dart. Configuring it again on this thread, or reading
-    // a saved crash here, deadlocks the second home-screen launch on the splash screen.
+    // After the first Flutter frame. Reading the saved session on the main thread
+    // deadlocks the next home-screen launch on the launch screen.
     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
       reportWhenReady(attempt: 0)
     }
@@ -2012,26 +2015,37 @@ enum CrashlyticsReport {
     report(pass: "launch")
   }
 
-  /// Writes a fatal on-demand report while the process is still alive. sendUnsentReports
-  /// does nothing while collection is already on; this is the call that queues the upload.
+  /// Writes a fatal on-demand report while the process is still alive. A normal
+  /// record(exceptionModel:) is a non-fatal and does not clear "waiting for a crash".
   static func recordTestCrash() {
     if FirebaseApp.app() == nil {
       FirebaseApp.configure()
     }
+    logRuntimeIdentity(pass: "test")
     let crashlytics = Crashlytics.crashlytics()
     crashlytics.setCrashlyticsCollectionEnabled(true)
+    NSLog("Crashlytics: test isCrashlyticsCollectionEnabled=%@", crashlytics.isCrashlyticsCollectionEnabled ? "yes" : "NO")
     crashlytics.log("Test Crash (QA)")
     let model = ExceptionModel(name: "FirebaseCrashlyticsTestCrash", reason: "Test Crash (QA)")
     model.stackTrace = [StackFrame(symbol: "crashlyticsTestCrash", file: "AppDelegate.swift", line: 115)]
+    if model.responds(to: NSSelectorFromString("setOnDemand:")) {
+      model.setValue(true, forKey: "onDemand")
+    }
+    if model.responds(to: NSSelectorFromString("setIsFatal:")) {
+      model.setValue(true, forKey: "isFatal")
+    }
     let selector = NSSelectorFromString("recordOnDemandExceptionModel:")
     if crashlytics.responds(to: selector) {
       crashlytics.perform(selector, with: model)
-      NSLog("Crashlytics: recordOnDemandExceptionModel called")
+      NSLog("Crashlytics: recordOnDemandExceptionModel called onDemand=yes isFatal=yes")
     } else {
+      NSLog("Crashlytics: recordOnDemandExceptionModel MISSING; non-fatal record only")
       crashlytics.record(exceptionModel: model)
-      NSLog("Crashlytics: record(exceptionModel:) called")
     }
     logStoredReports(pass: "recorded")
+    crashlytics.sendUnsentReports()
+    NSLog("Crashlytics: test sendUnsentReports called")
+    NSLog("Crashlytics: test watch Device Console for GoogleDataTransport errors and Completed report submission")
   }
 
   static func report(pass: String) {
@@ -2039,16 +2053,56 @@ enum CrashlyticsReport {
       NSLog("Crashlytics: %@ firebase=nil", pass)
       return
     }
-    logStoredReports(pass: pass)
+    logRuntimeIdentity(pass: pass)
     let crashlytics = Crashlytics.crashlytics()
     crashlytics.setCrashlyticsCollectionEnabled(true)
-    let crashed = crashlytics.didCrashDuringPreviousExecution()
-    NSLog("Crashlytics: %@ previousExecutionCrashed=%@", pass, crashed ? "yes" : "no")
-    crashlytics.checkForUnsentReports { unsent in
+    NSLog("Crashlytics: %@ isCrashlyticsCollectionEnabled=%@", pass, crashlytics.isCrashlyticsCollectionEnabled ? "yes" : "NO")
+    // The report manager starts when collection turns on. Read the saved session after that,
+    // still off the main thread so the launch screen can finish.
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+      let crashlytics = Crashlytics.crashlytics()
+      let crashed = crashlytics.didCrashDuringPreviousExecution()
+      NSLog("Crashlytics: %@ previousExecutionCrashed=%@", pass, crashed ? "yes" : "no")
+      logStoredReports(pass: pass)
+      crashlytics.checkForUnsentReports { unsent in
+        NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
+        crashlytics.sendUnsentReports()
+        NSLog("Crashlytics: %@ sendUnsentReports called", pass)
+        NSLog("Crashlytics: %@ watch Device Console for GoogleDataTransport errors and Completed report submission", pass)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
+          crashlytics.checkForUnsentReports { still in
+            NSLog("Crashlytics: %@ unsentReportsAfterUpload=%@", pass, still ? "yes" : "no")
+          }
+          logStoredReports(pass: "\(pass)-afterUpload")
+        }
+      }
+    }
+  }
+
+  /// Bundle and Firebase app the running process is actually using.
+  private static func logRuntimeIdentity(pass: String) {
+    let bundle = Bundle.main.bundleIdentifier ?? "nil"
+    let plistOn = Bundle.main.object(forInfoDictionaryKey: "FirebaseCrashlyticsCollectionEnabled") as? Bool ?? false
+    let app = FirebaseApp.app()
+    let googleAppID = app?.options.googleAppID ?? "nil"
+    let projectID = app?.options.projectID ?? "nil"
+    NSLog("Crashlytics: %@ bundle=%@", pass, bundle)
+    NSLog("Crashlytics: %@ googleAppID=%@", pass, googleAppID)
+    NSLog("Crashlytics: %@ projectID=%@", pass, projectID)
+    NSLog("Crashlytics: %@ plistCollectionEnabled=%@", pass, plistOn ? "yes" : "no")
+    NSLog("Crashlytics: %@ bundleMatch=%@", pass, bundle == "com.ol.documents.reader.docera.offline" ? "yes" : "NO")
+    NSLog("Crashlytics: %@ googleAppIDMatch=%@", pass, googleAppID == "1:690152943967:ios:6f2ee632f170eec4a786ea" ? "yes" : "NO")
+    NSLog("Crashlytics: %@ projectIDMatch=%@", pass, projectID == "documents-reader-your-docsera" ? "yes" : "NO")
+  }
+
+  static func logUnsent(pass: String) {
+    guard FirebaseApp.app() != nil else {
+      NSLog("Crashlytics: %@ unsent firebase=nil", pass)
+      return
+    }
+    Crashlytics.crashlytics().checkForUnsentReports { unsent in
       NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
     }
-    crashlytics.sendUnsentReports()
-    NSLog("Crashlytics: %@ sendUnsentReports called collectionAlreadyOn=yes", pass)
   }
 
   /// Reads the plist that was copied into this .app. A mismatch sends the crash to a different Firebase app.
