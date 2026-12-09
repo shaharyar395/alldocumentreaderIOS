@@ -107,15 +107,15 @@ import WidgetKit
         }
         result(nil)
       case "crashlyticsTestCrash":
-        // fatalError and a Dart kill are signals. Flutter owns those, so the process
-        // dies and Crashlytics never writes a report. An uncaught exception is the
-        // path Crashlytics records. It is raised off this method channel because
-        // Flutter catches the plugin crash() exception.
+        // Apple's crash reporter can close the app without Crashlytics writing a report.
+        // Record the fatal exception first and leave the process up long enough for the
+        // upload, then raise the same exception.
         result(nil)
         DispatchQueue.global(qos: .userInitiated).async {
-          let crashlytics = Crashlytics.crashlytics()
-          crashlytics.setCrashlyticsCollectionEnabled(true)
-          crashlytics.log("Test Crash (QA)")
+          CrashlyticsReport.recordTestCrash()
+          NSLog("Crashlytics: waiting 8s for the report upload")
+          Thread.sleep(forTimeInterval: 8)
+          CrashlyticsReport.logStoredReports(pass: "beforeExit")
           NSException(
             name: NSExceptionName("FirebaseCrashlyticsTestCrash"),
             reason: "Test Crash (QA)",
@@ -1989,10 +1989,36 @@ enum CrashlyticsReport {
       NSLog("Crashlytics: FirebaseApp.configure")
       FirebaseApp.configure()
     }
+    logBundleConfig()
     report(pass: "launch")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
       report(pass: "1s")
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+      logStoredReports(pass: "5s")
+    }
+  }
+
+  /// Writes a fatal on-demand report while the process is still alive. sendUnsentReports
+  /// does nothing while collection is already on; this is the call that queues the upload.
+  static func recordTestCrash() {
+    if FirebaseApp.app() == nil {
+      FirebaseApp.configure()
+    }
+    let crashlytics = Crashlytics.crashlytics()
+    crashlytics.setCrashlyticsCollectionEnabled(true)
+    crashlytics.log("Test Crash (QA)")
+    let model = ExceptionModel(name: "FirebaseCrashlyticsTestCrash", reason: "Test Crash (QA)")
+    model.stackTrace = [StackFrame(symbol: "crashlyticsTestCrash", file: "AppDelegate.swift", line: 115)]
+    let selector = NSSelectorFromString("recordOnDemandExceptionModel:")
+    if crashlytics.responds(to: selector) {
+      crashlytics.perform(selector, with: model)
+      NSLog("Crashlytics: recordOnDemandExceptionModel called")
+    } else {
+      crashlytics.record(exceptionModel: model)
+      NSLog("Crashlytics: record(exceptionModel:) called")
+    }
+    logStoredReports(pass: "recorded")
   }
 
   static func report(pass: String) {
@@ -2000,6 +2026,7 @@ enum CrashlyticsReport {
       NSLog("Crashlytics: %@ firebase=nil", pass)
       return
     }
+    logStoredReports(pass: pass)
     let crashlytics = Crashlytics.crashlytics()
     crashlytics.setCrashlyticsCollectionEnabled(true)
     let crashed = crashlytics.didCrashDuringPreviousExecution()
@@ -2008,7 +2035,53 @@ enum CrashlyticsReport {
       NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
     }
     crashlytics.sendUnsentReports()
-    NSLog("Crashlytics: %@ sendUnsentReports called", pass)
+    NSLog("Crashlytics: %@ sendUnsentReports called collectionAlreadyOn=yes", pass)
+  }
+
+  /// Reads the plist that was copied into this .app. A mismatch sends the crash to a different Firebase app.
+  private static func logBundleConfig() {
+    guard let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
+          let plist = NSDictionary(contentsOfFile: path) else {
+      NSLog("Crashlytics: GoogleService-Info.plist missing from the app bundle")
+      return
+    }
+    let bundle = plist["BUNDLE_ID"] as? String ?? ""
+    let appId = plist["GOOGLE_APP_ID"] as? String ?? ""
+    let sender = plist["GCM_SENDER_ID"] as? String ?? ""
+    let key = plist["API_KEY"] as? String ?? ""
+    NSLog("Crashlytics: bundle=%@ match=%@", bundle, bundle == "com.ol.documents.reader.docera.offline" ? "yes" : "NO")
+    NSLog("Crashlytics: googleAppId=%@ match=%@", appId, appId == "1:690152943967:ios:6f2ee632f170eec4a786ea" ? "yes" : "NO")
+    NSLog("Crashlytics: senderIdMatch=%@", sender == "690152943967" ? "yes" : "NO")
+    NSLog("Crashlytics: apiKeyPresent=%@", key.isEmpty ? "NO" : "yes")
+  }
+
+  /// Crashlytics keeps an unsent report under Caches. A count that stays above zero was not uploaded.
+  static func logStoredReports(pass: String) {
+    let fm = FileManager.default
+    guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      NSLog("Crashlytics: %@ caches=missing", pass)
+      return
+    }
+    guard let items = try? fm.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) else {
+      NSLog("Crashlytics: %@ caches=unreadable", pass)
+      return
+    }
+    var files = 0
+    for item in items {
+      let name = item.lastPathComponent.lowercased()
+      guard name.contains("crashlytics") || name.contains("google-sdks") || name.contains("com.crashlytics") else { continue }
+      NSLog("Crashlytics: %@ dir=%@", pass, item.lastPathComponent)
+      guard let enumerator = fm.enumerator(at: item, includingPropertiesForKeys: nil) else { continue }
+      for case let file as URL in enumerator {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+        files += 1
+        if files <= 20 {
+          NSLog("Crashlytics: %@ file=%@", pass, file.lastPathComponent)
+        }
+      }
+    }
+    NSLog("Crashlytics: %@ storedFiles=%d", pass, files)
   }
 }
 
