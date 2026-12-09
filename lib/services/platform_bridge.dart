@@ -89,6 +89,16 @@ class PlatformBridge {
     }
   }
 
+  /// Asks native Crashlytics to log and send any report left from the previous launch.
+  static Future<void> crashlyticsSendReports() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('crashlyticsSendReports');
+    } catch (error) {
+      debugPrint('crashlytics: $error');
+    }
+  }
+
   /// Ends the process with a native fatal error so Crashlytics can record it.
   /// The plugin crash() call is caught by Flutter and never reaches the dashboard.
   static Future<void> crashlyticsTestCrash() async {

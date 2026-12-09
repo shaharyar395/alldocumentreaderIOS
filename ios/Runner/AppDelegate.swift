@@ -122,6 +122,9 @@ import WidgetKit
             userInfo: nil
           ).raise()
         }
+      case "crashlyticsSendReports":
+        CrashlyticsReport.report(pass: "dart")
+        result(nil)
       case "deviceInfo":
         // for the Feedback e-mail: "iOS 17.5 · iPhone15,2" (like Android's version + model line)
         var info = utsname()
@@ -1976,30 +1979,36 @@ extension PlatformBridge {
   }
 }
 
-/// Logs whether the last session wrote a crash file, and sends it. Flutter starts
-/// before Dart turns collection on; this runs after that so a report is not left on disk.
+/// Starts Crashlytics on every launch, including a home-screen relaunch, and sends
+/// a crash file left from the previous session. NSLog is used because Device Console
+/// does not show Swift print.
 enum CrashlyticsReport {
   static func activate() {
+    NSLog("Crashlytics: activate")
     if FirebaseApp.app() == nil {
-      NotificationCenter.default.addObserver(forName: Notification.Name("FIRAppReadyToConfigureSDKNotification"), object: nil, queue: .main) { _ in
-        report()
-      }
-      return
+      NSLog("Crashlytics: FirebaseApp.configure")
+      FirebaseApp.configure()
     }
-    report()
+    report(pass: "launch")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+      report(pass: "1s")
+    }
   }
 
-  private static func report() {
+  static func report(pass: String) {
+    guard FirebaseApp.app() != nil else {
+      NSLog("Crashlytics: %@ firebase=nil", pass)
+      return
+    }
     let crashlytics = Crashlytics.crashlytics()
     crashlytics.setCrashlyticsCollectionEnabled(true)
     let crashed = crashlytics.didCrashDuringPreviousExecution()
-    NSLog("Crashlytics: previousExecutionCrashed=%@", crashed ? "yes" : "no")
+    NSLog("Crashlytics: %@ previousExecutionCrashed=%@", pass, crashed ? "yes" : "no")
     crashlytics.checkForUnsentReports { unsent in
-      NSLog("Crashlytics: unsentReports=%@", unsent ? "yes" : "no")
-      if unsent {
-        crashlytics.sendUnsentReports()
-      }
+      NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
     }
+    crashlytics.sendUnsentReports()
+    NSLog("Crashlytics: %@ sendUnsentReports called", pass)
   }
 }
 

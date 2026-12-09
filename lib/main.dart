@@ -19,6 +19,7 @@ import 'services/billing_service.dart';
 import 'services/in_app_messages.dart';
 import 'services/ios_analytics.dart';
 import 'services/ios_growth.dart';
+import 'services/platform_bridge.dart';
 import 'services/push_notifications.dart';
 
 Future<void> main() async {
@@ -27,6 +28,7 @@ Future<void> main() async {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
     await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
+    await PlatformBridge.crashlyticsSendReports();
     FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
     PlatformDispatcher.instance.onError = (error, stack) {
       FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
