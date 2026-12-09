@@ -25,7 +25,14 @@ Future<Uint8List> viewOfficeToPdf(
   onProgress?.call(0.04);
   final pages = await _pagesOf(path, bytes, slides: slides, onProgress: onProgress);
   if (pages.isEmpty) throw const FormatException('empty');
-  return docPagesToPdf(pages, onProgress: (value) => onProgress?.call(0.45 + value * 0.54), invert: invert);
+  // Word / TXT: smaller pages, encoded here, saved without a second copy of every picture.
+  // Slides stay on the sharper path.
+  return docPagesToPdf(
+    pages,
+    onProgress: (value) => onProgress?.call(0.45 + value * 0.54),
+    invert: invert,
+    quick: !slides,
+  );
 }
 
 Future<List<DocPage>> _pagesOf(
@@ -43,7 +50,7 @@ Future<List<DocPage>> _pagesOf(
   }
   if (lower.endsWith('.txt') || lower.endsWith('.text') || lower.endsWith('.log') || lower.endsWith('.md')) {
     final paginator = DocPaginator(blocks: textBlocks(decodeTextBytes(bytes)));
-    while (paginator.layoutSome(8)) {
+    while (paginator.layoutSome(48)) {
       onProgress?.call(0.08 + (paginator.readyPages / math.max(1, paginator.pages.length)) * 0.32);
       await Future<void>.delayed(Duration.zero);
     }
@@ -53,7 +60,7 @@ Future<List<DocPage>> _pagesOf(
   final layout = await _layoutOffUi(bytes, slides: false);
   if (layout == null) throw const FormatException('binary office');
   final paginator = DocPaginator.word(layout);
-  while (paginator.layoutSome(8)) {
+  while (paginator.layoutSome(48)) {
     onProgress?.call(0.08 + (paginator.readyPages / math.max(1, paginator.pages.length)) * 0.32);
     await Future<void>.delayed(Duration.zero);
   }
@@ -72,7 +79,24 @@ Future<OfficeLayout?> _layoutOffUi(Uint8List bytes, {required bool slides}) asyn
 /// One PDF page per laid-out page, the picture of that page filling it.
 /// Pages are JPEG (not full-size PNG) and the file is written off the UI isolate:
 /// a long Word document used to sit at 99% and then run out of memory inside [pw.Document.save].
-Future<Uint8List> docPagesToPdf(List<DocPage> pages, {void Function(double progress)? onProgress, bool invert = false}) async {
+Future<Uint8List> docPagesToPdf(
+  List<DocPage> pages, {
+  void Function(double progress)? onProgress,
+  bool invert = false,
+  bool quick = false,
+}) async {
+  if (quick) {
+    final shots = <(Uint8List, double, double)>[];
+    for (var i = 0; i < pages.length; i++) {
+      final page = pages[i];
+      onProgress?.call(i / pages.length);
+      final raw = await _rasterize(page, maxScale: 1, maxEdge: 1000);
+      shots.add((_encodeJpeg(raw.bytes, raw.width, raw.height, invert, quality: 70), page.width, page.height));
+      onProgress?.call((i + 1) / pages.length);
+      await Future<void>.delayed(Duration.zero);
+    }
+    return _pdfFromShots(shots, compress: false);
+  }
   ReceivePort? incoming;
   SendPort? send;
   try {
@@ -124,7 +148,7 @@ void _jpegWorker(SendPort send) {
   });
 }
 
-Uint8List _encodeJpeg(Uint8List rgba, int width, int height, bool invert) {
+Uint8List _encodeJpeg(Uint8List rgba, int width, int height, bool invert, {int quality = 85}) {
   final decoded = img.Image.fromBytes(
     width: width,
     height: height,
@@ -139,11 +163,11 @@ Uint8List _encodeJpeg(Uint8List rgba, int width, int height, bool invert) {
       pixel.b = 255 - pixel.b;
     }
   }
-  return img.encodeJpg(decoded, quality: 85);
+  return img.encodeJpg(decoded, quality: quality);
 }
 
-Future<Uint8List> _pdfFromShots(List<(Uint8List, double, double)> shots) {
-  final doc = pw.Document(compress: true);
+Future<Uint8List> _pdfFromShots(List<(Uint8List, double, double)> shots, {bool compress = true}) {
+  final doc = pw.Document(compress: compress);
   for (final (bytes, width, height) in shots) {
     final image = pw.MemoryImage(bytes);
     doc.addPage(
@@ -157,10 +181,15 @@ Future<Uint8List> _pdfFromShots(List<(Uint8List, double, double)> shots) {
   return doc.save();
 }
 
-Future<({Uint8List bytes, int width, int height})> _rasterize(DocPage page) async {
+Future<({Uint8List bytes, int width, int height})> _rasterize(
+  DocPage page, {
+  double maxScale = 1.5,
+  double maxEdge = 1280,
+}) async {
   // 1.5× stays sharp enough to read and is much smaller to copy than 2×.
+  // Word to PDF uses 1× so a short file is not redrawn larger than the page.
   // JPEG, not PNG, so the file is not expanded back into full bitmaps when it is saved.
-  final scale = math.min(1.5, 1280 / math.max(page.width, page.height));
+  final scale = math.min(maxScale, maxEdge / math.max(page.width, page.height));
   final width = math.max(1, (page.width * scale).round());
   final height = math.max(1, (page.height * scale).round());
   final recorder = ui.PictureRecorder();
