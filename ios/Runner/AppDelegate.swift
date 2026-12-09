@@ -22,11 +22,12 @@ import WidgetKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // A previous launch turned collection on, and that choice is remembered.
-    // With it on, Crashlytics reads the saved session on the main thread inside
-    // Firebase startup and the next home-screen open never leaves the launch screen.
-    // The plist default is off. Collection is turned on after the first frame.
-    UserDefaults.standard.removeObject(forKey: "firebase_crashlytics_collection_enabled")
+    // A previous launch turned collection on, and Crashlytics remembers that in its own
+    // plist, not in standard UserDefaults. With it on, startup reads the saved crash on
+    // the main thread and the next home-screen open stays on the launch icon. The report
+    // file stays on disk. Collection is turned on again after the first frame, which
+    // uploads it without blocking the launch screen.
+    CrashlyticsReport.clearCollectionStickyFlag()
     // TODO: QA_DEBUG_VIEW - Remove before App Store production release.
     // Persists for a home-screen launch. The scheme's -FIRDebugEnabled argument
     // is only present when Xcode itself starts the app.
@@ -111,16 +112,18 @@ import WidgetKit
         }
         result(nil)
       case "crashlyticsTestCrash":
-        // Apple's crash reporter can close the app without Crashlytics writing a report.
-        // Record a fatal on-demand report first and leave the process up long enough for
-        // GoogleDataTransport to send it, then raise the same exception.
+        // Same as a real crash: write the report and exit. There is no time to upload.
+        // Crashlytics sends the saved file on the next launch, after the first frame.
         result(nil)
-        DispatchQueue.global(qos: .userInitiated).async {
-          CrashlyticsReport.recordTestCrash()
-          NSLog("Crashlytics: waiting 12s for the report upload")
-          Thread.sleep(forTimeInterval: 12)
-          CrashlyticsReport.logStoredReports(pass: "beforeExit")
-          CrashlyticsReport.logUnsent(pass: "beforeExit")
+        DispatchQueue.main.async {
+          if FirebaseApp.app() == nil {
+            FirebaseApp.configure()
+          }
+          let crashlytics = Crashlytics.crashlytics()
+          crashlytics.setCrashlyticsCollectionEnabled(true)
+          crashlytics.log("Test Crash (QA)")
+          NSLog("Crashlytics: test isCrashlyticsCollectionEnabled=%@", crashlytics.isCrashlyticsCollectionEnabled() ? "yes" : "NO")
+          NSLog("Crashlytics: writing the crash to disk and exiting. Upload happens on the next launch.")
           NSException(
             name: NSExceptionName("FirebaseCrashlyticsTestCrash"),
             reason: "Test Crash (QA)",
@@ -1990,6 +1993,20 @@ extension PlatformBridge {
 enum CrashlyticsReport {
   private static var started = false
 
+  /// Drops the remembered collection flag before Firebase starts. The crash file is left in place.
+  static func clearCollectionStickyFlag() {
+    UserDefaults.standard.removeObject(forKey: "firebase_crashlytics_collection_enabled")
+    guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+      return
+    }
+    let url = base.appendingPathComponent("com.crashlytics").appendingPathComponent("CLSUserDefaults.plist")
+    guard let stored = NSMutableDictionary(contentsOf: url),
+          stored["com.crashlytics.data_collection"] != nil else { return }
+    stored.removeObject(forKey: "com.crashlytics.data_collection")
+    stored.write(to: url, atomically: true)
+    NSLog("Crashlytics: cleared sticky collection flag so launch can reach the first frame")
+  }
+
   static func activate() {
     if started { return }
     started = true
@@ -2024,7 +2041,7 @@ enum CrashlyticsReport {
     logRuntimeIdentity(pass: "test")
     let crashlytics = Crashlytics.crashlytics()
     crashlytics.setCrashlyticsCollectionEnabled(true)
-    NSLog("Crashlytics: test isCrashlyticsCollectionEnabled=%@", crashlytics.isCrashlyticsCollectionEnabled ? "yes" : "NO")
+    NSLog("Crashlytics: test isCrashlyticsCollectionEnabled=%@", crashlytics.isCrashlyticsCollectionEnabled() ? "yes" : "NO")
     crashlytics.log("Test Crash (QA)")
     let model = ExceptionModel(name: "FirebaseCrashlyticsTestCrash", reason: "Test Crash (QA)")
     model.stackTrace = [StackFrame(symbol: "crashlyticsTestCrash", file: "AppDelegate.swift", line: 115)]
@@ -2056,7 +2073,7 @@ enum CrashlyticsReport {
     logRuntimeIdentity(pass: pass)
     let crashlytics = Crashlytics.crashlytics()
     crashlytics.setCrashlyticsCollectionEnabled(true)
-    NSLog("Crashlytics: %@ isCrashlyticsCollectionEnabled=%@", pass, crashlytics.isCrashlyticsCollectionEnabled ? "yes" : "NO")
+    NSLog("Crashlytics: %@ isCrashlyticsCollectionEnabled=%@", pass, crashlytics.isCrashlyticsCollectionEnabled() ? "yes" : "NO")
     // The report manager starts when collection turns on. Read the saved session after that,
     // still off the main thread so the launch screen can finish.
     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
