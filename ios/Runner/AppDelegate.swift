@@ -35,6 +35,8 @@ import WidgetKit
     // installs its crash handler last and this gate can keep the in-app message renderer.
     FiamGate.shared.install()
     UIApplication.shared.registerForRemoteNotifications()
+    // After this method returns. A saved crash processed here waits on the main
+    // thread and the launch screen never goes away.
     CrashlyticsReport.activate()
     return launched
   }
@@ -123,8 +125,8 @@ import WidgetKit
           ).raise()
         }
       case "crashlyticsSendReports":
-        CrashlyticsReport.report(pass: "dart")
         result(nil)
+        CrashlyticsReport.activate()
       case "deviceInfo":
         // for the Feedback e-mail: "iOS 17.5 · iPhone15,2" (like Android's version + model line)
         var info = utsname()
@@ -1983,20 +1985,31 @@ extension PlatformBridge {
 /// a crash file left from the previous session. NSLog is used because Device Console
 /// does not show Swift print.
 enum CrashlyticsReport {
+  private static var started = false
+
   static func activate() {
+    if started { return }
+    started = true
     NSLog("Crashlytics: activate")
-    if FirebaseApp.app() == nil {
-      NSLog("Crashlytics: FirebaseApp.configure")
-      FirebaseApp.configure()
+    // Firebase is started from Dart. Configuring it again on this thread, or reading
+    // a saved crash here, deadlocks the second home-screen launch on the splash screen.
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+      reportWhenReady(attempt: 0)
+    }
+  }
+
+  private static func reportWhenReady(attempt: Int) {
+    guard FirebaseApp.app() != nil else {
+      NSLog("Crashlytics: launch firebase=nil attempt=\(attempt)")
+      if attempt < 5 {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+          reportWhenReady(attempt: attempt + 1)
+        }
+      }
+      return
     }
     logBundleConfig()
     report(pass: "launch")
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-      report(pass: "1s")
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-      logStoredReports(pass: "5s")
-    }
   }
 
   /// Writes a fatal on-demand report while the process is still alive. sendUnsentReports

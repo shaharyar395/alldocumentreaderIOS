@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -28,7 +29,9 @@ Future<void> main() async {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
     await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
-    await PlatformBridge.crashlyticsSendReports();
+    // Must not be awaited. The native call reads a saved crash and would block runApp,
+    // which leaves the second home-screen launch on the splash screen.
+    unawaited(PlatformBridge.crashlyticsSendReports());
     FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
     PlatformDispatcher.instance.onError = (error, stack) {
       FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
