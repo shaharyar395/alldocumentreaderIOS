@@ -45,11 +45,11 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
-  /// An uncaught native exception. fatalError is a signal Flutter handles itself,
-  /// so the app closes and Crashlytics never stores a report.
+  /// Real crash: the process exits immediately. The saved report uploads on the next open.
   Future<void> _testCrash() async {
     IosAnalytics.rememberAction('btn_test_crash');
     await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');
+    await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
     await FirebaseCrashlytics.instance.log('Test Crash (QA)');
     await PlatformBridge.crashlyticsTestCrash();
   }

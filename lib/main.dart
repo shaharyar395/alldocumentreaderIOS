@@ -55,7 +55,10 @@ Future<void> main() async {
   runApp(AllDocApp(settings: settings, library: library, ads: ads, billing: billing));
   if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(PlatformBridge.crashlyticsSendReports());
+      unawaited(() async {
+        await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
+        await PlatformBridge.crashlyticsSendReports();
+      }());
     });
   }
 }
