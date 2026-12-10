@@ -164,12 +164,19 @@ class PushNotifications {
     final settings = await messaging.getNotificationSettings();
     final allowed = settings.authorizationStatus == AuthorizationStatus.authorized ||
         settings.authorizationStatus == AuthorizationStatus.provisional;
-    if (!allowed) return;
+    if (!allowed) {
+      print('APNs token: null');
+      print('FCM token: null');
+      return;
+    }
     for (var attempt = 0; attempt < 6; attempt++) {
       try {
         final apns = await messaging.getAPNSToken();
+        print('APNs token: ${apns ?? 'null'}');
         if (apns != null) {
           await PlatformBridge.useSandboxApns(apns);
+          final fcm = await messaging.getToken();
+          print('FCM token: ${fcm ?? 'null'}');
           await PlatformBridge.refreshNotificationDisplay();
           await messaging.subscribeToTopic(topic);
           return;
@@ -179,6 +186,8 @@ class PushNotifications {
       }
       await Future<void>.delayed(const Duration(seconds: 5));
     }
+    print('APNs token: null');
+    print('FCM token: null');
     debugPrint('push: no APNs token (Push Notifications capability / APNs key missing?)');
     _event(
       'notification_delivery_failed',

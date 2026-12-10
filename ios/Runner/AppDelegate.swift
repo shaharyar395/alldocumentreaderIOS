@@ -33,6 +33,9 @@ import WidgetKit
     FirebaseConfiguration.shared.setLoggerLevel(.debug)
     // StoreKit 2: listen for transactions from launch (renewals, Ask to Buy, refunds).
     Task { @MainActor in IAPStore.shared.start() }
+    // Before plugins register. FlutterAppDelegate owns the notification callbacks so a
+    // Firebase Console notification can show a banner in every app state.
+    UNUserNotificationCenter.current().delegate = self
     let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
     // After the scene exists. Dart starts Firebase after the engine is up, so Crashlytics
     // installs its crash handler last and this gate can keep the in-app message renderer.
@@ -49,6 +52,8 @@ import WidgetKit
     _ application: UIApplication,
     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
   ) {
+    let apns = deviceToken.map { String(format: "%02hhx", $0) }.joined()
+    NSLog("APNs token: %@", apns)
     ApnsWait.shared.didRegister(deviceToken)
     super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
   }
@@ -62,6 +67,7 @@ import WidgetKit
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    UNUserNotificationCenter.current().delegate = self
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     FLTGoogleMobileAdsPlugin.registerNativeAdFactory(
       engineBridge.pluginRegistry,
@@ -2220,6 +2226,7 @@ private final class ApnsWait {
     guard let token else { return }
     if FirebaseApp.app() != nil {
       Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      NSLog("APNs token handed to Firebase Messaging as sandbox")
       DispatchQueue.main.async { [weak self] in
         guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
         Messaging.messaging().setAPNSToken(token, type: .sandbox)
@@ -2409,7 +2416,6 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
 final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
   static let shared = PushPresent()
   private var next: UNUserNotificationCenterDelegate?
-  private var installed = false
 
   static func installAfterPlugins() {
     DispatchQueue.main.async {
@@ -2423,10 +2429,16 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
 
   private func install() {
     let center = UNUserNotificationCenter.current()
-    if installed || center.delegate === self { return }
-    next = center.delegate
+    if center.delegate === self { return }
+    // Forward to FlutterAppDelegate. The local-notification plugin drops a remote
+    // push without calling the completion, so it must not become the forward target.
+    let current = center.delegate
+    if let current, current !== self, String(describing: type(of: current)).contains("AppDelegate") {
+      next = current
+    } else if next == nil, let appDelegate = UIApplication.shared.delegate as? UNUserNotificationCenterDelegate, appDelegate !== self {
+      next = appDelegate
+    }
     center.delegate = self
-    installed = true
   }
 
   func userNotificationCenter(
