@@ -25,6 +25,7 @@ import '../../services/pdf_text.dart';
 import '../../widgets/banner_slot.dart';
 import '../../widgets/chrome.dart';
 import '../../widgets/file_row.dart' show MiddleEllipsisText;
+import '../create/success_page.dart';
 import '../editor/editor_flow.dart';
 import '../files/file_actions.dart';
 import '../home/create_sheet.dart';
@@ -971,8 +972,23 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Future<void> _openConverted() async {
     final entry = _converted;
+    final word = _entry.kind == DocKind.word;
     _closeBanner();
-    if (entry != null) await openEntry(context, entry);
+    if (entry == null || !mounted) return;
+    if (word) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SuccessPage(
+            entry: entry,
+            kind: ResultKind.converted,
+            feature: S.of(context).t('wordToPdf'),
+            featureKey: 'word_to_pdf',
+          ),
+        ),
+      );
+      return;
+    }
+    await openEntry(context, entry);
   }
 
   Future<void> _print() async {
