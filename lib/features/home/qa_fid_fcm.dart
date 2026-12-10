@@ -12,7 +12,9 @@ import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 
-/// TODO: QA_FID_FCM - Remove this file and the home overlay before the App Store release.
+/// TODO: REMOVE BEFORE APP STORE SUBMISSION.
+/// QA_FID_FCM - Remove this file, the home overlay, and the crashlyticsTestCrash
+/// case in ios/Runner/AppDelegate.swift before the App Store release.
 /// On for Xcode runs and shared test builds, including a release QA .ipa.
 /// Hide before the App Store build with --dart-define=ENABLE_QA_TOOLS=false.
 const qaFidFcmButtons = bool.fromEnvironment('ENABLE_QA_TOOLS', defaultValue: true);
@@ -45,12 +47,23 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
-  /// Real crash: the process exits immediately. The saved report uploads on the next open.
+  /// TODO: REMOVE BEFORE APP STORE SUBMISSION.
+  /// Official test crash. Flutter catches the plugin exception, so the native
+  /// path flushes and then aborts if the process is still alive.
   Future<void> _testCrash() async {
+    if (!qaFidFcmButtons) return;
     IosAnalytics.rememberAction('btn_test_crash');
     await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');
     await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
     await FirebaseCrashlytics.instance.log('Test Crash (QA)');
+    await FirebaseCrashlytics.instance.recordError(
+      Exception('QA Fatal Unlock Test'),
+      StackTrace.current,
+      reason: 'Unlocking Crashlytics dashboard',
+      fatal: true,
+    );
+    await FirebaseCrashlytics.instance.sendUnsentReports();
+    FirebaseCrashlytics.instance.crash();
     await PlatformBridge.crashlyticsTestCrash();
   }
 

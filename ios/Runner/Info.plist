@@ -6,8 +6,10 @@
 	<true/>
 	<key>FirebaseAutomaticScreenReportingEnabled</key>
 	<false/>
+	<!-- On at process start. Crashlytics logs "Automatic data collection is enabled"
+	     when Firebase.initializeApp runs and uploads a saved report then. -->
 	<key>FirebaseCrashlyticsCollectionEnabled</key>
-	<false/>
+	<true/>
 	<key>FirebaseInAppMessagingAutomaticDataCollectionEnabled</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

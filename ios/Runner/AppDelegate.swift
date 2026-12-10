@@ -22,11 +22,8 @@ import WidgetKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // A previous launch turned collection on, and Crashlytics remembers that in its own
-    // plist, not in standard UserDefaults. With it on, startup reads the saved crash on
-    // the main thread and the next home-screen open stays on the launch icon. The report
-    // file stays on disk. Collection is turned on again after the first frame, which
-    // uploads it without blocking the launch screen.
+    // Drop a remembered on/off flag so Info.plist is what Crashlytics reads.
+    // FirebaseCrashlyticsCollectionEnabled is true, so collection is on at process start.
     CrashlyticsReport.clearCollectionStickyFlag()
     // TODO: QA_DEBUG_VIEW - Remove before App Store production release.
     // Persists for a home-screen launch. The scheme's -FIRDebugEnabled argument
@@ -112,8 +109,12 @@ import WidgetKit
         }
         result(nil)
       case "crashlyticsTestCrash":
-        // QA only. Answer the channel first so this is not turned into a Dart error.
-        // Collection is turned on, a fatal report is written, then the process aborts.
+        // TODO: REMOVE BEFORE APP STORE SUBMISSION.
+        // Temporary first-crash dashboard unlock. The QA button calls
+        // FirebaseCrashlytics.instance.crash() first. Flutter catches that
+        // method-channel exception, so this flushes and then abort()s.
+        // Ship with --dart-define=ENABLE_QA_TOOLS=false, then delete this case
+        // and CrashlyticsReport.recordTestCrash().
         // fatalError is not inside a catch. The saved report uploads on the next launch.
         result(nil)
         DispatchQueue.global(qos: .userInitiated).async {
@@ -1995,7 +1996,7 @@ enum CrashlyticsReport {
           stored["com.crashlytics.data_collection"] != nil else { return }
     stored.removeObject(forKey: "com.crashlytics.data_collection")
     stored.write(to: url, atomically: true)
-    NSLog("Crashlytics: cleared sticky collection flag so launch can reach the first frame")
+    NSLog("Crashlytics: cleared sticky collection flag; Info.plist enables collection")
   }
 
   static func activate() {
@@ -2023,6 +2024,8 @@ enum CrashlyticsReport {
     report(pass: "launch")
   }
 
+  /// TODO: REMOVE BEFORE APP STORE SUBMISSION.
+  /// Temporary first-crash dashboard unlock. Called only from crashlyticsTestCrash.
   /// Writes a fatal on-demand report while the process is still alive. A normal
   /// record(exceptionModel:) is a non-fatal and does not clear "waiting for a crash".
   static func recordTestCrash() {
@@ -2072,15 +2075,14 @@ enum CrashlyticsReport {
       let crashed = crashlytics.didCrashDuringPreviousExecution()
       NSLog("Crashlytics: %@ previousExecutionCrashed=%@", pass, crashed ? "yes" : "no")
       logStoredReports(pass: pass)
+      // Once per launch. checkForUnsentReports and checkAndUpdateUnsentReports share one
+      // SDK token; a second call in this process is ignored and logs an error.
       crashlytics.checkForUnsentReports { unsent in
         NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
         crashlytics.sendUnsentReports()
         NSLog("Crashlytics: %@ sendUnsentReports called", pass)
         NSLog("Crashlytics: %@ watch Device Console for GoogleDataTransport errors and Completed report submission", pass)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
-          crashlytics.checkForUnsentReports { still in
-            NSLog("Crashlytics: %@ unsentReportsAfterUpload=%@", pass, still ? "yes" : "no")
-          }
           logStoredReports(pass: "\(pass)-afterUpload")
         }
       }
@@ -2101,16 +2103,6 @@ enum CrashlyticsReport {
     NSLog("Crashlytics: %@ bundleMatch=%@", pass, bundle == "com.ol.documents.reader.docera.offline" ? "yes" : "NO")
     NSLog("Crashlytics: %@ googleAppIDMatch=%@", pass, googleAppID == "1:690152943967:ios:6f2ee632f170eec4a786ea" ? "yes" : "NO")
     NSLog("Crashlytics: %@ projectIDMatch=%@", pass, projectID == "documents-reader-your-docsera" ? "yes" : "NO")
-  }
-
-  static func logUnsent(pass: String) {
-    guard FirebaseApp.app() != nil else {
-      NSLog("Crashlytics: %@ unsent firebase=nil", pass)
-      return
-    }
-    Crashlytics.crashlytics().checkForUnsentReports { unsent in
-      NSLog("Crashlytics: %@ unsentReports=%@", pass, unsent ? "yes" : "no")
-    }
   }
 
   /// Reads the plist that was copied into this .app. A mismatch sends the crash to a different Firebase app.
@@ -2295,6 +2287,11 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
   }
 
   func claim() {
+    // install() runs in didFinishLaunching, before Dart calls Firebase.initializeApp().
+    // inAppMessaging() is non-optional in Swift and returns nil until then, which is
+    // EXC_BAD_ACCESS at address 0 and leaves the launch screen up. The configure
+    // notification and the active notifications call this again once Firebase exists.
+    guard FirebaseApp.app() != nil else { return }
     let fiam = InAppMessaging.inAppMessaging()
     if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent

@@ -5,7 +5,6 @@ import 'package:adjust_sdk/adjust_config.dart';
 import 'package:adjust_sdk/adjust_event.dart';
 import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 
 /// iOS-only Firebase Analytics, Crashlytics, and Adjust. Android is left alone.
@@ -28,13 +27,8 @@ class IosGrowth {
       if (Firebase.apps.isEmpty) await Firebase.initializeApp();
       // The downloaded plist had collection off. Turn it on so these events are stored.
       await FirebaseAnalytics.instance.setAnalyticsCollectionEnabled(true);
-      // Crashlytics collection is turned on natively after the first frame.
-      // Flutter framework errors and uncaught async errors on iOS.
-      FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
-      PlatformDispatcher.instance.onError = (error, stack) {
-        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
-        return true;
-      };
+      // Crashlytics handlers and collection live in main.dart. Assigning them
+      // again here replaced the same callbacks a second time on every launch.
     } catch (error) {
       debugPrint('firebase: $error');
     }

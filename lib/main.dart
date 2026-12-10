@@ -28,8 +28,9 @@ Future<void> main() async {
   if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
-    // Collection stays off until the first frame. Turning it on here reads a saved
-    // crash on the main thread and the next home-screen open stays on the launch screen.
+    // Info.plist already turns collection on before this. Setting it again writes the
+    // sticky flag so the next launch stays enabled.
+    await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
     FlutterError.onError = FirebaseCrashlytics.instance.recordFlutterFatalError;
     PlatformDispatcher.instance.onError = (error, stack) {
       FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
@@ -56,6 +57,7 @@ Future<void> main() async {
   if (Platform.isIOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(() async {
+        // Collection is already on. This is the one checkForUnsentReports per launch.
         await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
         await PlatformBridge.crashlyticsSendReports();
       }());

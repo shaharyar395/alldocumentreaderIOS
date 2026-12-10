@@ -99,8 +99,10 @@ class PlatformBridge {
     }
   }
 
-  /// Ends the process with a native fatal error so Crashlytics can record it.
-  /// The plugin crash() call is caught by Flutter and never reaches the dashboard.
+  /// TODO: REMOVE BEFORE APP STORE SUBMISSION.
+  /// Temporary first-crash dashboard unlock. Ends the process with a native fatal
+  /// error so Crashlytics can record it. The plugin crash() call is caught by
+  /// Flutter and never reaches the dashboard.
   static Future<void> crashlyticsTestCrash() async {
     if (!Platform.isIOS) return;
     await _channel.invokeMethod<void>('crashlyticsTestCrash');
