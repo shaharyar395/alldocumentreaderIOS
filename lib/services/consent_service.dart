@@ -24,7 +24,7 @@ class ConsentService {
   /// Paste the Xcode console test device hash here when [enableEeaDebugTest] is true.
   static const eeaTestDeviceId = 'TEST_DEVICE_HASHED_ID';
 
-  static const _updateTimeout = Duration(seconds: 6);
+  static const _updateTimeout = Duration(seconds: 15);
 
   bool _sdkStarted = false;
   bool mayRequestAds = false;
@@ -67,8 +67,13 @@ class ConsentService {
   }
 
   Future<void> _run() async {
-    await _updateConsent();
-    await _showFormIfRequired();
+    final presentable = await _waitUntilPresentable();
+    final updated = presentable && await _updateConsent();
+    if (updated) {
+      await _showFormIfRequired();
+    } else {
+      debugPrint('consent: form skipped after the update did not finish; continuing to ATT and Mobile Ads');
+    }
     await _requestTracking();
     await _startMobileAds();
     try {
@@ -89,31 +94,83 @@ class ConsentService {
     );
   }
 
-  /// The network lookup. A slow or offline device continues instead of holding launch.
-  Future<void> _updateConsent() async {
-    final done = Completer<void>();
+  /// One frame after launch, then the app must be resumed, then one more frame so the
+  /// iOS root view controller can present the form.
+  Future<bool> _waitUntilPresentable() async {
+    await _nextFrame();
+    final resumed = await _whenActive(const Duration(seconds: 15));
+    if (!resumed) {
+      debugPrint('consent: app was not resumed, so the form was not presented');
+      return false;
+    }
+    await _nextFrame();
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      debugPrint('consent: app left the foreground before the form');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _nextFrame() {
+    final frame = Completer<void>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!frame.isCompleted) frame.complete();
+    });
+    return frame.future;
+  }
+
+  Future<void> _logConsent(String when) async {
+    try {
+      final status = await ConsentInformation.instance.getConsentStatus();
+      final form = await ConsentInformation.instance.isConsentFormAvailable();
+      debugPrint('consent $when consentStatus=$status isConsentFormAvailable=$form');
+    } catch (error) {
+      debugPrint('consent $when status read failed: $error');
+    }
+  }
+
+  /// The network lookup. A slow VPN continues after 15 seconds instead of holding launch.
+  /// Consent is never reset here.
+  Future<bool> _updateConsent() async {
+    await _logConsent('before update');
+    final done = Completer<bool>();
     try {
       ConsentInformation.instance.requestConsentInfoUpdate(
         _parameters(),
         () {
-          if (!done.isCompleted) done.complete();
+          if (!done.isCompleted) done.complete(true);
         },
         (error) {
-          debugPrint('consent update: ${error.message}');
-          if (!done.isCompleted) done.complete();
+          debugPrint('consent update errorCode=${error.errorCode} message=${error.message}');
+          if (!done.isCompleted) done.complete(false);
         },
       );
-      await done.future.timeout(_updateTimeout);
+      final ok = await done.future.timeout(_updateTimeout, onTimeout: () {
+        debugPrint('consent update timed out after 15s');
+        return false;
+      });
+      await _logConsent('after update');
+      return ok;
     } catch (error) {
-      debugPrint('consent update: $error');
+      debugPrint('consent update failed: $error');
+      return false;
     }
   }
 
   Future<void> _showFormIfRequired() async {
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      debugPrint('consent: form not presented because the app is not resumed');
+      return;
+    }
     try {
-      await ConsentForm.loadAndShowConsentFormIfRequired((_) {});
+      final form = await ConsentInformation.instance.isConsentFormAvailable();
+      debugPrint('consent before form isConsentFormAvailable=$form');
+      await ConsentForm.loadAndShowConsentFormIfRequired((error) {
+        if (error == null) return;
+        debugPrint('consent form errorCode=${error.errorCode} message=${error.message}');
+      });
     } catch (error) {
-      debugPrint('consent form: $error');
+      debugPrint('consent form failed: $error');
     }
   }
 

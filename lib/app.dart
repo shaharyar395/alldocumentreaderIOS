@@ -169,7 +169,12 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
       // only the app's own index here: the device scan (and the storage-access question) start
       // from the All files tab, like the Android app
       unawaited(scope.library.scan());
-      scope.ads.bootstrap();
+      // Consent starts on the next frame, after this first frame has a root view.
+      // The form itself waits until the app is resumed.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        scope.ads.bootstrap();
+      });
       scope.billing.start();
       PlatformBridge.listen(_acceptIncoming);
       _boot();
