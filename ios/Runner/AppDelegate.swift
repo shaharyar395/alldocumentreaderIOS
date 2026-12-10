@@ -2163,11 +2163,6 @@ private final class ApnsWait {
   private var generation = 0
   private var observing = false
   private var attempts = 0
-  /// The first write uses a different value so a production type already stored for these
-  /// bytes is replaced. Later writes must not do that: each replacement throws away the FCM
-  /// token and the topic subscription, so a push never has a stable registration.
-  private var didForceSandbox = false
-  private var didScheduleCorrection = false
 
   func register(_ result: @escaping FlutterResult) {
     if let token {
@@ -2203,15 +2198,6 @@ private final class ApnsWait {
     failure = nil
     attempts = 0
     scheduleWrite()
-    // One later write beats a production registration that the swizzled proxy already started.
-    // It must not run again from a token refresh, or the topic subscription is dropped.
-    if !didScheduleCorrection {
-      didScheduleCorrection = true
-      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-        guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
-        self.forceSandbox(token)
-      }
-    }
     NSLog("FCM_APNS: registered")
     guard let pending else { return }
     self.pending = nil
@@ -2233,7 +2219,11 @@ private final class ApnsWait {
   private func scheduleWrite() {
     guard let token else { return }
     if FirebaseApp.app() != nil {
-      writeSandbox(token)
+      Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      DispatchQueue.main.async { [weak self] in
+        guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
+        Messaging.messaging().setAPNSToken(token, type: .sandbox)
+      }
       return
     }
     if !observing {
@@ -2249,25 +2239,6 @@ private final class ApnsWait {
 
   @objc private func firebaseReady() {
     scheduleWrite()
-  }
-
-  /// A second setAPNSToken with the same bytes is ignored, which leaves a Release
-  /// build's production type in place. The first write uses a different value.
-  /// Every later write of those same bytes is ignored, so the FCM token stays put.
-  private func writeSandbox(_ token: Data) {
-    if didForceSandbox {
-      Messaging.messaging().setAPNSToken(token, type: .sandbox)
-      return
-    }
-    didForceSandbox = true
-    forceSandbox(token)
-  }
-
-  private func forceSandbox(_ token: Data) {
-    didForceSandbox = true
-    let messaging = Messaging.messaging()
-    messaging.setAPNSToken(Data([0]), type: .sandbox)
-    messaging.setAPNSToken(token, type: .sandbox)
   }
 }
 
@@ -2330,19 +2301,11 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent
     }
-    // The default renderer draws the card. Installing this gate before that renderer
-    // exists queues the message and it never appears.
-    guard stock != nil else {
-      if !blocked { scheduleLift() }
-      return
-    }
     if (fiam.messageDisplayComponent as AnyObject?) !== self {
       fiam.messageDisplayComponent = self
     }
     if !blocked {
       flush()
-      // The card's window is created at the normal level, under the Flutter view.
-      scheduleLift()
     }
   }
 
@@ -2446,42 +2409,24 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
 final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
   static let shared = PushPresent()
   private var next: UNUserNotificationCenterDelegate?
+  private var installed = false
 
   static func installAfterPlugins() {
     DispatchQueue.main.async {
+      let center = UNUserNotificationCenter.current()
+      if center.delegate == nil {
+        NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
+      }
       shared.install()
     }
   }
 
-  /// Local notifications replace this delegate after launch. Take it back, or a remote
-  /// push in the foreground is handed to a handler that never tells iOS to show it.
   private func install() {
-    UIApplication.shared.registerForRemoteNotifications()
-    if !observingActive {
-      observingActive = true
-      NotificationCenter.default.addObserver(self, selector: #selector(reinstall), name: UIApplication.didBecomeActiveNotification, object: nil)
-    }
     let center = UNUserNotificationCenter.current()
-    if center.delegate == nil {
-      NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
-    }
-    if center.delegate === self { return }
-    // Keep Flutter's delegate. The local-notification plugin drops a remote push
-    // without calling the completion, so it must not become the forward target.
-    if let current = center.delegate, String(describing: type(of: current)).contains("AppDelegate") {
-      next = current
-    }
+    if installed || center.delegate === self { return }
+    next = center.delegate
     center.delegate = self
-  }
-
-  private var observingActive = false
-
-  @objc private func reinstall() {
-    install()
-  }
-
-  private func isLocalNotification(_ notification: UNNotification) -> Bool {
-    notification.request.content.userInfo["NotificationId"] != nil
+    installed = true
   }
 
   func userNotificationCenter(
@@ -2489,27 +2434,18 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
-    // A local reminder keeps its own presentation. A remote push must show a banner:
-    // iOS 14 and later ignores the alert-only option, and the local-notification
-    // handler returns without calling this completion for a remote push.
-    if isLocalNotification(notification), let next, next !== self {
-      next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
-      return
-    }
-    // FlutterAppDelegate forwards this to the messaging plugin, which reports onMessage
-    // and then asks for an alert. iOS 14 and later ignores that alert, so add the banner
-    // and call completion once. The plugin is not the notification delegate: it refuses
-    // to replace FlutterAppDelegate, so forwarding only to the plugin never runs.
     let show: (UNNotificationPresentationOptions) -> Void = { options in
       var shown = options
-      shown.formUnion([.banner, .list, .sound])
+      shown.insert(.banner)
+      shown.insert(.list)
+      shown.insert(.sound)
       completionHandler(shown)
     }
-    if let next, next !== self {
+    if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
       next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: show)
-      return
+    } else {
+      show([.banner, .list, .sound])
     }
-    show([])
   }
 
   func userNotificationCenter(
@@ -2517,18 +2453,11 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    if isLocalNotification(response.notification), let next, next !== self {
+    if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
       next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
-      return
+    } else {
+      completionHandler()
     }
-    // A remote tap has to reach FlutterAppDelegate, which forwards it to Firebase.
-    // The messaging plugin is not the delegate, and the local-notification handler
-    // returns without calling the completion.
-    if let next, next !== self {
-      next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
-      return
-    }
-    completionHandler()
   }
 }
 
