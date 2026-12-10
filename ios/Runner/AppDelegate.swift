@@ -112,23 +112,14 @@ import WidgetKit
         }
         result(nil)
       case "crashlyticsTestCrash":
-        // Same as a real crash: write the report and exit. There is no time to upload.
-        // Crashlytics sends the saved file on the next launch, after the first frame.
+        // QA only. Answer the channel first so this is not turned into a Dart error.
+        // Collection is turned on, a fatal report is written, then the process aborts.
+        // fatalError is not inside a catch. The saved report uploads on the next launch.
         result(nil)
-        DispatchQueue.main.async {
-          if FirebaseApp.app() == nil {
-            FirebaseApp.configure()
-          }
-          let crashlytics = Crashlytics.crashlytics()
-          crashlytics.setCrashlyticsCollectionEnabled(true)
-          crashlytics.log("Test Crash (QA)")
-          NSLog("Crashlytics: test isCrashlyticsCollectionEnabled=%@", crashlytics.isCrashlyticsCollectionEnabled() ? "yes" : "NO")
-          NSLog("Crashlytics: writing the crash to disk and exiting. Upload happens on the next launch.")
-          NSException(
-            name: NSExceptionName("FirebaseCrashlyticsTestCrash"),
-            reason: "Test Crash (QA)",
-            userInfo: nil
-          ).raise()
+        DispatchQueue.global(qos: .userInitiated).async {
+          CrashlyticsReport.recordTestCrash()
+          Thread.sleep(forTimeInterval: 1)
+          fatalError("Crashlytics QA test crash")
         }
       case "crashlyticsSendReports":
         result(nil)
