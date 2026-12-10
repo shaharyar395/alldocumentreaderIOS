@@ -67,14 +67,14 @@ class ConsentService {
   }
 
   Future<void> _run() async {
-    final presentable = await _waitUntilPresentable();
-    final updated = presentable && await _updateConsent();
-    if (updated) {
-      await _showFormIfRequired();
-    } else {
-      debugPrint('consent: form skipped after the update did not finish; continuing to ATT and Mobile Ads');
-    }
+    debugPrint('[UMP] start ${_stamp()}');
+    await _waitUntilPresentable();
+    final updated = await _updateConsent();
+    final formResult = updated ? await _showFormIfRequired() : 'update failed or timed out, form not shown';
+    debugPrint('[UMP] form finished/error=$formResult ${_stamp()}');
+    debugPrint('[ATT] starting after UMP ${_stamp()}');
     await _requestTracking();
+    debugPrint('[ADS] starting after ATT ${_stamp()}');
     await _startMobileAds();
     try {
       mayRequestAds = await ConsentInformation.instance.canRequestAds();
@@ -119,13 +119,15 @@ class ConsentService {
     return frame.future;
   }
 
+  String _stamp() => DateTime.now().toIso8601String();
+
   Future<void> _logConsent(String when) async {
     try {
       final status = await ConsentInformation.instance.getConsentStatus();
       final form = await ConsentInformation.instance.isConsentFormAvailable();
-      debugPrint('consent $when consentStatus=$status isConsentFormAvailable=$form');
+      debugPrint('[UMP] $when status=$status available=$form ${_stamp()}');
     } catch (error) {
-      debugPrint('consent $when status read failed: $error');
+      debugPrint('[UMP] $when status read failed: $error ${_stamp()}');
     }
   }
 
@@ -141,36 +143,40 @@ class ConsentService {
           if (!done.isCompleted) done.complete(true);
         },
         (error) {
-          debugPrint('consent update errorCode=${error.errorCode} message=${error.message}');
+          debugPrint('[UMP] update errorCode=${error.errorCode} message=${error.message} ${_stamp()}');
           if (!done.isCompleted) done.complete(false);
         },
       );
       final ok = await done.future.timeout(_updateTimeout, onTimeout: () {
-        debugPrint('consent update timed out after 15s');
+        debugPrint('[UMP] update timed out after 15s ${_stamp()}');
         return false;
       });
       await _logConsent('after update');
       return ok;
     } catch (error) {
-      debugPrint('consent update failed: $error');
+      debugPrint('[UMP] update failed: $error ${_stamp()}');
       return false;
     }
   }
 
-  Future<void> _showFormIfRequired() async {
+  /// Returns only after the form is dismissed, or after UMP reports that no form is shown.
+  Future<String> _showFormIfRequired() async {
     if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      debugPrint('consent: form not presented because the app is not resumed');
-      return;
+      return 'not resumed, form not presented';
     }
     try {
       final form = await ConsentInformation.instance.isConsentFormAvailable();
-      debugPrint('consent before form isConsentFormAvailable=$form');
+      debugPrint('[UMP] before form available=$form ${_stamp()}');
+      FormError? formError;
       await ConsentForm.loadAndShowConsentFormIfRequired((error) {
-        if (error == null) return;
-        debugPrint('consent form errorCode=${error.errorCode} message=${error.message}');
+        formError = error;
       });
+      if (formError != null) {
+        return 'errorCode=${formError!.errorCode} message=${formError!.message}';
+      }
+      return form ? 'dismissed' : 'no form shown';
     } catch (error) {
-      debugPrint('consent form failed: $error');
+      return 'failed: $error';
     }
   }
 
