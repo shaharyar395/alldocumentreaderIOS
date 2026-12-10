@@ -101,12 +101,7 @@ class _BannerSlotState extends State<BannerSlot> {
     }
     await AdUnits.resolve();
     if (!mounted || ticket != _ticket) return;
-    // A full-width adaptive creative on iOS stretches the line of text to the left
-    // edge and the button to the right edge. A 320pt banner stays whole and is
-    // centred in the bar. Android keeps the anchored adaptive size.
-    final AdSize? size = Platform.isIOS && width >= AdSize.banner.width
-        ? AdSize.banner
-        : await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(width);
+    final AdSize? size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(width);
     if (!mounted || ticket != _ticket) return;
     if (size == null) {
       setState(() {
