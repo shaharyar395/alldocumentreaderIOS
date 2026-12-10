@@ -2218,13 +2218,14 @@ private final class ApnsWait {
   private func scheduleWrite() {
     guard let token else { return }
     if FirebaseApp.app() != nil {
-      Messaging.messaging().setAPNSToken(token, type: .sandbox)
-      // A Release build marks this same development token as production after us.
-      // Firebase then refuses it. Put the sandbox token back once that write has finished.
+      // setAPNSToken returns immediately when the bytes are unchanged, so the
+      // Release plugin's production type sticks. A different value first forces
+      // the development type through. The entitlement is development.
+      writeSandbox(token)
       for delay in [1.0, 3.0] {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
           guard let self, let token = self.token, FirebaseApp.app() != nil else { return }
-          Messaging.messaging().setAPNSToken(token, type: .sandbox)
+          self.writeSandbox(token)
         }
       }
       return
@@ -2242,6 +2243,14 @@ private final class ApnsWait {
 
   @objc private func firebaseReady() {
     scheduleWrite()
+  }
+
+  /// A second setAPNSToken with the same bytes is ignored, which leaves a Release
+  /// build's production type in place. Write a different value first.
+  private func writeSandbox(_ token: Data) {
+    let messaging = Messaging.messaging()
+    messaging.setAPNSToken(Data([0]), type: .sandbox)
+    messaging.setAPNSToken(token, type: .sandbox)
   }
 }
 
@@ -2296,11 +2305,19 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
     if let current = fiam.messageDisplayComponent as AnyObject?, current !== self {
       stock = fiam.messageDisplayComponent
     }
+    // The default renderer draws the card. Installing this gate before that renderer
+    // exists queues the message and it never appears.
+    guard stock != nil else {
+      if !blocked { scheduleLift() }
+      return
+    }
     if (fiam.messageDisplayComponent as AnyObject?) !== self {
       fiam.messageDisplayComponent = self
     }
     if !blocked {
       flush()
+      // The card's window is created at the normal level, under the Flutter view.
+      scheduleLift()
     }
   }
 
@@ -2376,10 +2393,20 @@ final class FiamGate: NSObject, InAppMessagingDisplay {
 
   private func isMessageWindow(_ window: UIWindow) -> Bool {
     let windowName = String(describing: type(of: window))
-    let rootName = window.rootViewController.map { String(describing: type(of: $0)) } ?? ""
-    return [windowName, rootName].contains { name in
-      name.contains("FIRIAM") || name.contains("InAppMessaging") || name.contains("IAMRendering")
+    if windowName.contains("FIRIAM") || windowName.contains("InAppMessaging") || windowName.contains("IAMRendering") {
+      return true
     }
+    return containsMessageController(window.rootViewController)
+  }
+
+  private func containsMessageController(_ controller: UIViewController?) -> Bool {
+    guard let controller else { return false }
+    let name = String(describing: type(of: controller))
+    if name.contains("FIRIAM") || name.contains("InAppMessaging") || name.contains("IAMRendering") {
+      return true
+    }
+    if containsMessageController(controller.presentedViewController) { return true }
+    return controller.children.contains { containsMessageController($0) }
   }
 }
 
@@ -2400,13 +2427,27 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
   /// push in the foreground is handed to a handler that never tells iOS to show it.
   private func install() {
     UIApplication.shared.registerForRemoteNotifications()
+    if !observingActive {
+      observingActive = true
+      NotificationCenter.default.addObserver(self, selector: #selector(reinstall), name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
     let center = UNUserNotificationCenter.current()
     if center.delegate == nil {
       NotificationCenter.default.post(name: UIApplication.didFinishLaunchingNotification, object: UIApplication.shared)
     }
     if center.delegate === self { return }
+    if let current = center.delegate, isMessagingPlugin(current) {
+      messaging = current
+    }
     next = center.delegate
     center.delegate = self
+  }
+
+  private var observingActive = false
+  private var messaging: UNUserNotificationCenterDelegate?
+
+  @objc private func reinstall() {
+    install()
   }
 
   private func isLocalNotification(_ notification: UNNotification) -> Bool {
@@ -2430,9 +2471,18 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
       next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
       return
     }
-    completionHandler([.banner, .list, .sound])
-    guard let next, next !== self, !isMessagingPlugin(next) else { return }
-    next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: { _ in })
+    // The messaging plugin reports the message, then asks for alert-only presentation.
+    // iOS 14 and later ignores that, so add the banner here and call completion once.
+    let show: (UNNotificationPresentationOptions) -> Void = { options in
+      var shown = options
+      shown.formUnion([.banner, .list, .sound])
+      completionHandler(shown)
+    }
+    if let messaging, messaging !== self {
+      messaging.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: show)
+      return
+    }
+    show([])
   }
 
   func userNotificationCenter(
@@ -2444,11 +2494,13 @@ final class PushPresent: NSObject, UNUserNotificationCenterDelegate {
       next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
       return
     }
-    guard let next, next !== self, !isMessagingPlugin(next) else {
-      completionHandler()
+    // A remote tap has to reach Firebase or onMessageOpenedApp never runs.
+    // The local-notification handler returns without calling the completion.
+    if let messaging, messaging !== self {
+      messaging.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
       return
     }
-    next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+    completionHandler()
   }
 }
 
