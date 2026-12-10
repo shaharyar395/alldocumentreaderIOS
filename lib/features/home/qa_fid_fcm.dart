@@ -3,12 +3,10 @@ import 'dart:io';
 
 import 'package:firebase_app_installations/firebase_app_installations.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 
@@ -47,52 +45,11 @@ class _QaFidFcmButtonsState extends State<QaFidFcmButtons> {
     debugPrint(token == null ? 'FCM token not ready' : 'FCM token: $token');
   }
 
-  /// TODO: REMOVE BEFORE APP STORE SUBMISSION.
-  /// Official test crash. Flutter catches the plugin exception, so the native
-  /// path flushes and then aborts if the process is still alive.
-  Future<void> _testCrash() async {
-    if (!qaFidFcmButtons) return;
-    IosAnalytics.rememberAction('btn_test_crash');
-    await IosAnalytics.appError('reader', 'test_crash', fatal: true, trigger: 'btn_test_crash');
-    await FirebaseCrashlytics.instance.setCrashlyticsCollectionEnabled(true);
-    await FirebaseCrashlytics.instance.log('Test Crash (QA)');
-    await FirebaseCrashlytics.instance.recordError(
-      Exception('QA Fatal Unlock Test'),
-      StackTrace.current,
-      reason: 'Unlocking Crashlytics dashboard',
-      fatal: true,
-    );
-    await FirebaseCrashlytics.instance.sendUnsentReports();
-    FirebaseCrashlytics.instance.crash();
-    await PlatformBridge.crashlyticsTestCrash();
-  }
-
   @override
   Widget build(BuildContext context) {
     if (!qaFidFcmButtons || !Platform.isIOS) return const SizedBox.shrink();
     return Stack(
       children: [
-        PositionedDirectional(
-          start: 12,
-          bottom: 60,
-          child: Material(
-            color: const Color(0xCCB3261E),
-            borderRadius: BorderRadius.circular(8),
-            elevation: 8,
-            child: InkWell(
-              onTap: _testCrash,
-              child: const SizedBox(
-                height: 40,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: Center(
-                    child: Text('Test Crash (QA)', style: TextStyle(color: Colors.white, fontSize: 13)),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
         PositionedDirectional(
           start: 12,
           bottom: 12,
