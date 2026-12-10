@@ -8,6 +8,7 @@ import '../l10n/s.dart';
 import '../native/native_colors.dart';
 import '../services/ad_remote_config.dart';
 import '../services/ad_service.dart';
+import '../services/consent_service.dart';
 import '../services/ios_analytics.dart';
 import '../services/ios_growth.dart';
 
@@ -101,6 +102,11 @@ class _BannerSlotState extends State<BannerSlot> {
     }
     await AdUnits.resolve();
     if (!mounted || ticket != _ticket) return;
+    if (!await ConsentService.instance.canRequestAds()) {
+      _failed = true;
+      if (mounted && ticket == _ticket) setState(() {});
+      return;
+    }
     final AdSize? size = await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(width);
     if (!mounted || ticket != _ticket) return;
     if (size == null) {

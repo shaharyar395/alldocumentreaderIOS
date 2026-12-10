@@ -1,15 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show AppLifecycleState;
 
-import 'package:app_tracking_transparency/app_tracking_transparency.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show AppLifecycleListener, Brightness, Color, Colors, ThemeMode, WidgetsBinding;
+import 'package:flutter/material.dart' show Brightness, Color, Colors, ThemeMode, WidgetsBinding;
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../core/settings/app_settings.dart';
 import 'ad_remote_config.dart';
+import 'consent_service.dart';
 import 'in_app_messages.dart';
 import 'ios_analytics.dart';
 import 'ios_growth.dart';
@@ -153,77 +152,14 @@ class AdService {
   Future<void> bootstrap() async {
     if (_started || Platform.environment.containsKey('FLUTTER_TEST')) return;
     _started = true;
+    _consentBusy = true;
     try {
-      // Consent already given on an earlier run: start loading now so the launch ad has time.
-      if (await ConsentInformation.instance.canRequestAds()) {
-        unawaited(_startAds());
-      }
+      await ConsentService.instance.ensureReady();
     } catch (error) {
-      debugPrint('consent: $error');
-    }
-    try {
-      _consentBusy = true;
-      ConsentInformation.instance.requestConsentInfoUpdate(
-        ConsentRequestParameters(),
-        () async {
-          try {
-            await ConsentForm.loadAndShowConsentFormIfRequired((_) {});
-          } catch (error) {
-            debugPrint('consent form: $error');
-          }
-          _consentBusy = false;
-          await _requestTracking();
-          await _startAds();
-        },
-        (error) async {
-          debugPrint('consent update: $error');
-          _consentBusy = false;
-          await _requestTracking();
-          await _startAds();
-        },
-      );
-    } catch (error) {
-      _consentBusy = false;
       debugPrint('ads bootstrap: $error');
-      if (!_startup.isCompleted) _startup.complete();
     }
-  }
-
-  /// iOS App Tracking Transparency, asked once, 400 ms after the app is in the foreground (iOS
-  /// ignores the request while the app is not active). Not asked when the app does not become
-  /// active within 30 s (asked again on the next launch).
-  Future<void> _requestTracking() async {
-    if (!Platform.isIOS) return;
-    try {
-      final status = await AppTrackingTransparency.trackingAuthorizationStatus;
-      if (status != TrackingStatus.notDetermined) return;
-      if (!await _whenActive(const Duration(seconds: 30))) return;
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-      if (!await _whenActive(const Duration(seconds: 30))) return;
-      final decision = await AppTrackingTransparency.requestTrackingAuthorization();
-      IosAnalytics.permission(
-        type: 'app_tracking',
-        status: decision == TrackingStatus.authorized ? 'granted' : (decision == TrackingStatus.restricted ? 'permanently_denied' : 'denied'),
-      );
-    } catch (error) {
-      debugPrint('tracking: $error');
-    }
-  }
-
-  /// Waits (at most [limit]) until the app is in the foreground; false when it did not get there.
-  Future<bool> _whenActive(Duration limit) async {
-    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) return true;
-    final active = Completer<bool>();
-    final listener = AppLifecycleListener(
-      onStateChange: (state) {
-        if (state == AppLifecycleState.resumed && !active.isCompleted) active.complete(true);
-      },
-    );
-    try {
-      return await active.future.timeout(limit, onTimeout: () => false);
-    } finally {
-      listener.dispose();
-    }
+    _consentBusy = false;
+    await _startAds();
   }
 
   Future<void> _startAds() async {
@@ -234,8 +170,9 @@ class AdService {
     _startingAds = true;
     try {
       await AdUnits.resolve();
-      await MobileAds.instance.initialize();
-      ready = true;
+      final allowed = ConsentService.instance.mayRequestAds && await ConsentService.instance.canRequestAds();
+      ConsentService.instance.mayRequestAds = allowed;
+      ready = allowed;
       if (canShow) {
         _loadAppOpen();
         _loadInterstitial();
@@ -496,7 +433,7 @@ class AdService {
 
   /// Loads up to [_nativeCount] native ads in the background (styled for the current theme).
   void loadNativeAds() {
-    if (!canShow || !AdRemoteConfig.nativeAds || _nativeLoading) return;
+    if (!ConsentService.instance.mayRequestAds || !canShow || !AdRemoteConfig.nativeAds || _nativeLoading) return;
     final at = _nativeAt;
     if (_natives.isNotEmpty && at != null && DateTime.now().difference(at) < const Duration(minutes: 50)) return;
     for (final old in _natives) {
@@ -677,7 +614,7 @@ class AdService {
 
   /// Loads one production app-open ad. A failure retries after 5s, then 15s, 45s, at most 2 minutes.
   void _loadAppOpen() {
-    if (!ready || !AdRemoteConfig.adsEnabled || settings.premium || _appOpenLoading || _hasAppOpen || _appOpenRetry != null) return;
+    if (!ConsentService.instance.mayRequestAds || !ready || !AdRemoteConfig.adsEnabled || settings.premium || _appOpenLoading || _hasAppOpen || _appOpenRetry != null) return;
     _appOpenLoading = true;
     final epoch = _appOpenEpoch;
     AppOpenAd.load(
@@ -736,7 +673,7 @@ class AdService {
 
   /// One production interstitial. A failure retries after 3s, then 6s, 12s, at most 60s.
   void _loadInterstitial() {
-    if (!ready || !canShow || !AdRemoteConfig.interstitialAds || _interstitialLoading || _hasInterstitial || _interstitialRetry != null) return;
+    if (!ConsentService.instance.mayRequestAds || !ready || !canShow || !AdRemoteConfig.interstitialAds || _interstitialLoading || _hasInterstitial || _interstitialRetry != null) return;
     _interstitialLoading = true;
     final epoch = _interstitialEpoch;
     InterstitialAd.load(
@@ -784,7 +721,7 @@ class AdService {
   }
 
   void _loadRewarded() {
-    if (!canShow || _rewarded != null || _rewardedLoading) return;
+    if (!ConsentService.instance.mayRequestAds || !canShow || _rewarded != null || _rewardedLoading) return;
     _rewardedLoading = true;
     final epoch = _rewardedEpoch;
     final done = Completer<void>();

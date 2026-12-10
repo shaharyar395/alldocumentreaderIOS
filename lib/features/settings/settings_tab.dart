@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
+import '../../services/consent_service.dart';
 import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
@@ -42,10 +44,19 @@ class _SettingsTabState extends State<SettingsTab> {
   /// The real app version (from the platform), shown at the bottom.
   String? _version;
 
+  /// European privacy-options entry. Hidden until UMP says it is required.
+  bool _privacyOptions = false;
+
   @override
   void initState() {
     super.initState();
     _loadVersion();
+    unawaited(_loadPrivacyOptions());
+  }
+
+  Future<void> _loadPrivacyOptions() async {
+    final required = await ConsentService.instance.isPrivacyOptionsRequired();
+    if (mounted) setState(() => _privacyOptions = required);
   }
 
   @override
@@ -143,6 +154,14 @@ class _SettingsTabState extends State<SettingsTab> {
               launchUrl(Uri.parse(privacyPolicyUrl), mode: LaunchMode.externalApplication);
             }),
           ),
+          if (_privacyOptions)
+            _SettingsRow(
+              icon: ND.icShield,
+              title: s.t('manageAdConsent'),
+              onTap: () => tap('manage_ad_consent', () {
+                unawaited(ConsentService.instance.showPrivacyOptionsForm());
+              }),
+            ),
           _SettingsRow(
             icon: ND.icStSubscriptions,
             title: s.t('manageSubscriptions'),
