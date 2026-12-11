@@ -5,6 +5,7 @@ import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_drawables.dart';
 import '../../native/native_icon.dart';
+import '../../services/consent_service.dart';
 import '../../services/ios_analytics.dart';
 import '../../widgets/chrome.dart';
 
@@ -36,6 +37,10 @@ class _SplashPageState extends State<SplashPage> {
     await Future<void>.delayed(const Duration(milliseconds: 2600));
     if (!mounted) return;
     final scope = AppScope.of(context);
+    // Stay on the splash until the tracking choice is made. Leaving earlier
+    // dismisses the prompt and iOS shows it again on the next screen.
+    await ConsentService.instance.ensureReady();
+    if (!mounted) return;
     // like the Android app: loading screen → App Open ad on every start (the first one too);
     // it waits only while the ad is still loading (see AdService.showAppOpen)
     if (!scope.settings.premium) {

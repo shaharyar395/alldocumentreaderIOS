@@ -27,6 +27,7 @@ class ConsentService {
   static const _updateTimeout = Duration(seconds: 15);
 
   bool _sdkStarted = false;
+  bool _askedTracking = false;
   bool mayRequestAds = false;
   Future<void>? _flight;
 
@@ -180,21 +181,27 @@ class ConsentService {
     }
   }
 
-  /// ATT only after the consent form has closed, and only while the app is in front.
+  /// ATT only after the consent form has closed, once, on the splash screen.
+  /// Returns only after the person taps Allow or Ask App Not to Track.
   Future<void> _requestTracking() async {
-    if (!Platform.isIOS) return;
+    if (!Platform.isIOS || _askedTracking) return;
+    _askedTracking = true;
     try {
-      final status = await AppTrackingTransparency.trackingAuthorizationStatus;
+      var status = await AppTrackingTransparency.trackingAuthorizationStatus;
       if (status != TrackingStatus.notDetermined) return;
-      if (!await _whenActive(const Duration(seconds: 8))) return;
+      if (!await _whenActive(const Duration(seconds: 30))) return;
       await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (!await _whenActive(const Duration(seconds: 2))) return;
-      final decision = await AppTrackingTransparency.requestTrackingAuthorization();
+      if (!await _whenActive(const Duration(seconds: 30))) return;
+      status = await AppTrackingTransparency.requestTrackingAuthorization();
+      while (status == TrackingStatus.notDetermined) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        status = await AppTrackingTransparency.trackingAuthorizationStatus;
+      }
       IosAnalytics.permission(
         type: 'app_tracking',
-        status: decision == TrackingStatus.authorized
+        status: status == TrackingStatus.authorized
             ? 'granted'
-            : (decision == TrackingStatus.restricted ? 'permanently_denied' : 'denied'),
+            : (status == TrackingStatus.restricted ? 'permanently_denied' : 'denied'),
       );
     } catch (error) {
       debugPrint('tracking: $error');
