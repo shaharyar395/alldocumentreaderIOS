@@ -46,7 +46,31 @@ Future<void> requestStorageAccess({BuildContext? context, String trigger = 'feat
     library = scope.library;
   }
   if (Platform.isIOS) {
+    // The home dialog already logged prompt_shown. A picker opened on its own
+    // (Add folder) is the prompt, so log that here.
+    final fromDialog = trigger == 'rationale_popup';
+    final attempt = fromDialog ? IosAnalytics.currentAsk('storage_rationale') : IosAnalytics.beginAsk('storage_media');
+    if (!fromDialog) {
+      IosAnalytics.permission(
+        type: 'storage_media',
+        status: 'prompt_shown',
+        popup: 'system_dialog',
+        trigger: trigger,
+        attempt: attempt,
+        feature: 'general_navigation',
+        screen: 'all_files',
+      );
+    }
     final picked = await PlatformBridge.pickIosFolder();
+    IosAnalytics.permission(
+      type: 'storage_media',
+      status: picked != null && picked.isNotEmpty ? 'granted' : 'denied',
+      popup: fromDialog ? 'custom_rationale' : 'system_dialog',
+      trigger: trigger,
+      attempt: attempt,
+      feature: 'general_navigation',
+      screen: 'all_files',
+    );
     if (picked != null) await library?.rescan();
     return;
   }
@@ -157,7 +181,12 @@ Future<void> pickScanRoot(BuildContext context) async {
 /// the All files icon, bold title, grey message, a full-width "Allow" pill and "Not now" below
 /// it; as wide as the screen minus 56 dp. Returns true for Allow. [onContext] gets the dialog's
 /// context so the caller can close it (e.g. when access was given meanwhile).
-Future<bool> showStorageAccessDialog(BuildContext context, {void Function(BuildContext? dialogContext)? onContext, String trigger = 'auto_on_launch'}) async {
+Future<bool> showStorageAccessDialog(
+  BuildContext context, {
+  void Function(BuildContext? dialogContext)? onContext,
+  String trigger = 'auto_on_launch',
+  String screen = 'all_files',
+}) async {
   final attempt = IosAnalytics.beginAsk('storage_rationale');
   IosAnalytics.permission(
     type: 'storage_media',
@@ -166,6 +195,7 @@ Future<bool> showStorageAccessDialog(BuildContext context, {void Function(BuildC
     trigger: trigger,
     attempt: attempt,
     feature: 'general_navigation',
+    screen: screen,
   );
   final allow = await showDialog<bool>(
     context: context,
@@ -245,6 +275,7 @@ Future<bool> showStorageAccessDialog(BuildContext context, {void Function(BuildC
       trigger: trigger,
       attempt: attempt,
       feature: 'general_navigation',
+      screen: screen,
     );
   }
   return allow == true;

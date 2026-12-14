@@ -509,14 +509,13 @@ class IosAnalytics {
       'request_attempt': tries,
       'popup_type': popupType,
     };
-    // Android uses the same event. The rest of analytics stays iOS-only.
-    _afterScreen(() {
-      if (!kIsWeb && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
-        unawaited(_sendPermission(params));
-        return;
-      }
-      _event('permission_event', params);
-    });
+    // Send now. A prompt on a screen that is already open (All files access) must not
+    // wait for a later screen_view, or DebugView never receives it.
+    if (!kIsWeb && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_sendPermission(params));
+      return;
+    }
+    _event('permission_event', params);
   }
 
   static Future<void> _sendPermission(Map<String, Object> params) async {
