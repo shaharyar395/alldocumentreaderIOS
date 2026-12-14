@@ -256,7 +256,8 @@ class LocalReminders {
   }
 
   /// Ask only once a screen that stays open is up. Does not post a notification.
-  /// [track] is false when Firebase push logs the same permission prompt.
+  /// [track] is false when Firebase push logs the same permission prompt. The prompt is still
+  /// recorded here; an identical event a moment later is sent once.
   static Future<bool> requestPermission({bool track = true}) async {
     await ensureReady();
     if (!_ready) return false;
@@ -267,7 +268,7 @@ class LocalReminders {
     final previous = prefs.getString('local_perm');
     final attempt = previous == null ? 1 : 2;
     final willPrompt = !asked && previous == null;
-    if (track && willPrompt) {
+    if (willPrompt) {
       IosAnalytics.permission(
         type: 'notifications',
         status: 'prompt_shown',
@@ -290,7 +291,7 @@ class LocalReminders {
       );
     }
     await prefs.setString('local_perm', status);
-    if (track && willPrompt) {
+    if (willPrompt) {
       IosAnalytics.permission(
         type: 'notifications',
         status: status,

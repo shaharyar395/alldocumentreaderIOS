@@ -65,9 +65,9 @@ class _FileListPageState extends State<FileListPage> with SingleTickerProviderSt
   void initState() {
     super.initState();
     _searching = widget.initialQuery.isNotEmpty || widget.openSearch;
+    IosAnalytics.activate(_screen);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      IosAnalytics.activate(_screen);
       final settings = AppScope.of(context).settings;
       settings.markVisitedFileList();
       // the "+N" next to Recently added goes once the list was visited (files keep their "New" tag)

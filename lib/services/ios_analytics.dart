@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:firebase_analytics/firebase_analytics.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -126,6 +127,9 @@ class IosAnalytics {
       'entry_method': entry,
       'feature_category': featureCategory,
     });
+    // A paywall pushed on top of the page being opened must not take the events
+    // that belong after that page's screen_view.
+    if (name != 'premium' && name != 'start_trial') _flushOpen();
     if (name == 'premium' || name == 'start_trial') {
       final slot = _paywallSlot.isEmpty ? _paywallSlotFor(previousScreen) : _paywallSlot;
       _paywallSlot = '';
@@ -230,7 +234,38 @@ class IosAnalytics {
     return names[raw] ?? raw;
   }
 
-  static void featureStart(String feature, {String? source}) {
+  /// An ad or another event that belongs after the screen change of this open.
+  static void beginOpen() {
+    _holdOpen = true;
+  }
+
+  /// Sends anything still waiting. A no-op once [screenView] has already flushed this open.
+  static void endOpen() {
+    _flushOpen();
+  }
+
+  static void _flushOpen() {
+    if (!_holdOpen && _heldFeature == null && _heldAfter.isEmpty) return;
+    final feature = _heldFeature;
+    final tail = List<void Function()>.from(_heldAfter);
+    _heldFeature = null;
+    _heldAfter.clear();
+    _holdOpen = false;
+    feature?.call();
+    for (final send in tail) {
+      send();
+    }
+  }
+
+  static void _afterScreen(void Function() send) {
+    if (!_holdOpen) {
+      send();
+      return;
+    }
+    _heldAfter.add(send);
+  }
+
+  static void featureStart(String feature, {String? source, bool afterScreen = false}) {
     final name = _featureName(feature);
     if (name.isEmpty || name == 'recycle_bin') return;
     final from = sanitize(source ?? '');
@@ -246,13 +281,23 @@ class IosAnalytics {
     _featureAt[name] = DateTime.now();
     _steps.remove(name);
     _touch(name);
-    _event('feature_start', {
-      'feature_category': name,
-      'source_screen': where.isEmpty || where == 'none' ? 'none' : where,
-    });
+    void send() {
+      _event('feature_start', {
+        'feature_category': name,
+        'source_screen': where.isEmpty || where == 'none' ? 'none' : where,
+      });
+    }
+
+    if (afterScreen) {
+      _holdOpen = true;
+      _heldFeature = send;
+      return;
+    }
+    send();
   }
 
   static void featureStep(String feature, {required int step, required String name}) {
+    _flushOpen();
     final category = _featureName(feature);
     final stepName = sanitize(name);
     if (category.isEmpty || stepName.isEmpty || step < 0) return;
@@ -305,6 +350,7 @@ class IosAnalytics {
       _ => 'documents',
     };
     final reason = outcome == 'success' ? 'none' : sanitize(errorReason.isEmpty ? 'none' : errorReason);
+    _flushOpen();
     _event('feature_complete', {
       'feature_category': category,
       'status': outcome,
@@ -334,7 +380,7 @@ class IosAnalytics {
     final shown = status != 'not_ready';
     final where = sanitize(screen ?? currentScreen);
     final category = sanitize(feature ?? featureCategory);
-    _event('custom_ads', {
+    _afterScreen(() => _event('custom_ads', {
       'placement': _orNone(placement),
       'ad_status': shown ? 'shown' : 'not_ready',
       'ad_format': _orNone(format),
@@ -342,7 +388,7 @@ class IosAnalytics {
       'feature_category': category.isEmpty ? 'general_navigation' : category,
       'ad_network': 'admob',
       'error_code': shown ? 'none' : _adError(error),
-    });
+    }));
   }
 
   static void adShown(
@@ -377,6 +423,46 @@ class IosAnalytics {
   /// Closing an ad is not a status on `custom_ads`.
   static void adClosed(String format) {}
 
+  static final Map<String, int> _asks = {};
+  static String _lastPermission = '';
+  static DateTime _lastPermissionAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// While a screen or tool is opening, [feature_start], [permission_event] and [custom_ads]
+  /// wait until [screen_exit] and [screen_view] have been sent.
+  static bool _holdOpen = false;
+  static void Function()? _heldFeature;
+  static final List<void Function()> _heldAfter = [];
+
+  /// 1 the first time this permission is asked, 2 if it is asked again after a denial.
+  static int beginAsk(String type) {
+    final key = sanitize(type);
+    final next = (_asks[key] ?? 0) + 1;
+    final attempt = next > 2 ? 2 : next;
+    _asks[key] = attempt;
+    return attempt;
+  }
+
+  static int currentAsk(String type) {
+    final n = _asks[sanitize(type)] ?? 1;
+    if (n < 1) return 1;
+    return n > 2 ? 2 : n;
+  }
+
+  /// Photo (and any other) prompt reported from the iOS side at the moment the system dialog opens.
+  static void noteNativePrompt(Object? raw) {
+    if (raw is! Map) return;
+    final type = raw['type']?.toString() ?? 'photos';
+    final status = raw['status']?.toString() ?? 'prompt_shown';
+    final attempt = status == 'prompt_shown' ? beginAsk(type) : currentAsk(type);
+    permission(
+      type: type,
+      status: status,
+      popup: raw['popup']?.toString() ?? 'system_dialog',
+      trigger: raw['trigger']?.toString() ?? 'feature_click',
+      attempt: attempt,
+    );
+  }
+
   static void permission({
     required String type,
     required String status,
@@ -409,7 +495,12 @@ class IosAnalytics {
     final where = sanitize(screen ?? currentScreen);
     final category = sanitize(feature ?? (kind == 'notifications' ? 'general_navigation' : featureCategory));
     final tries = attempt < 1 ? 1 : (attempt > 2 ? 2 : attempt);
-    _event('permission_event', {
+    final fingerprint = '$kind|$result|$popupType';
+    final now = DateTime.now();
+    if (fingerprint == _lastPermission && now.difference(_lastPermissionAt).inMilliseconds < 1500) return;
+    _lastPermission = fingerprint;
+    _lastPermissionAt = now;
+    final params = <String, Object>{
       'permission_type': kind.isEmpty ? 'notifications' : kind,
       'permission_status': result,
       'screen_name': where.isEmpty ? 'none' : where,
@@ -417,7 +508,25 @@ class IosAnalytics {
       'trigger_source': source,
       'request_attempt': tries,
       'popup_type': popupType,
+    };
+    // Android uses the same event. The rest of analytics stays iOS-only.
+    _afterScreen(() {
+      if (!kIsWeb && Platform.isAndroid && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(_sendPermission(params));
+        return;
+      }
+      _event('permission_event', params);
     });
+  }
+
+  static Future<void> _sendPermission(Map<String, Object> params) async {
+    if (Firebase.apps.isEmpty) return;
+    final safe = _safe(params);
+    try {
+      await FirebaseAnalytics.instance.logEvent(name: 'permission_event', parameters: safe.isEmpty ? null : safe);
+    } catch (error) {
+      debugPrint('analytics permission_event: $error');
+    }
   }
 
   static void tutorialBegin({String type = 'first_launch_intro'}) {

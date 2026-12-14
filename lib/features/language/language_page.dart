@@ -29,6 +29,7 @@ class _LanguagePageState extends State<LanguagePage> {
   @override
   void initState() {
     super.initState();
+    if (widget.firstLaunch) IosAnalytics.tutorialBegin(type: 'first_launch_intro');
     IosAnalytics.activate('language', {'entry_method': widget.firstLaunch ? 'cold_start' : 'settings'});
     if (widget.firstLaunch) IosAnalytics.onboardingShown();
     if (widget.firstLaunch) {
@@ -40,9 +41,27 @@ class _LanguagePageState extends State<LanguagePage> {
     if (!Platform.isAndroid || Platform.environment.containsKey('FLUTTER_TEST')) return;
     try {
       final status = await Permission.notification.status;
-      if (!status.isGranted && !status.isPermanentlyDenied) {
-        await Permission.notification.request();
-      }
+      if (status.isGranted || status.isPermanentlyDenied) return;
+      final attempt = IosAnalytics.beginAsk('notifications');
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: 'prompt_shown',
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+        screen: 'language',
+      );
+      final after = await Permission.notification.request();
+      IosAnalytics.permission(
+        type: 'notifications',
+        status: after.isGranted ? 'granted' : (after.isPermanentlyDenied ? 'permanently_denied' : 'denied'),
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+        screen: 'language',
+      );
     } catch (error) {
       debugPrint('notification permission: $error');
     }

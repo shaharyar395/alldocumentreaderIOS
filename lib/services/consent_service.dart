@@ -192,6 +192,16 @@ class ConsentService {
       if (!await _whenActive(const Duration(seconds: 30))) return;
       await Future<void>.delayed(const Duration(milliseconds: 500));
       if (!await _whenActive(const Duration(seconds: 30))) return;
+      final attempt = IosAnalytics.beginAsk('app_tracking');
+      IosAnalytics.permission(
+        type: 'app_tracking',
+        status: 'prompt_shown',
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+        screen: 'splash',
+      );
       status = await AppTrackingTransparency.requestTrackingAuthorization();
       while (status == TrackingStatus.notDetermined) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -202,6 +212,11 @@ class ConsentService {
         status: status == TrackingStatus.authorized
             ? 'granted'
             : (status == TrackingStatus.restricted ? 'permanently_denied' : 'denied'),
+        trigger: 'auto_on_launch',
+        popup: 'system_dialog',
+        attempt: attempt,
+        feature: 'general_navigation',
+        screen: 'splash',
       );
     } catch (error) {
       debugPrint('tracking: $error');

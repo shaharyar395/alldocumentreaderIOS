@@ -35,8 +35,8 @@ class _OnboardingPageState extends State<OnboardingPage> with SingleTickerProvid
   @override
   void initState() {
     super.initState();
-    IosAnalytics.activate('onboarding', {'entry_method': 'cold_start'});
     IosAnalytics.tutorialBegin(type: 'first_launch_intro');
+    IosAnalytics.activate('onboarding', {'entry_method': 'cold_start'});
   }
 
   @override

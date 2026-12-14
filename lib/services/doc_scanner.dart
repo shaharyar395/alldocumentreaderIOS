@@ -5,6 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'ios_analytics.dart';
+import 'platform_bridge.dart';
 
 /// Pictures from "Take a photo".
 class ScanShots {
@@ -27,18 +31,24 @@ class ScanShots {
 /// The plain camera is only the fallback when that scanner cannot start. Callers must wait until
 /// any sheet has finished closing first.
 Future<ScanShots?> takeDocumentPhotos({int maxPages = 50, bool preferInAppCamera = false}) async {
-  if (!preferInAppCamera) {
-    final first = await _documentScanner(maxPages);
-    if (first.opened) return first.shots;
-    // The option sheet can still own the screen for one frame. Try Apple's scanner once more
-    // before giving up on it.
-    if (Platform.isIOS) {
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      final second = await _documentScanner(maxPages);
-      if (second.opened) return second.shots;
+  final ask = await _willAsk(camera: true);
+  if (ask) _shown('camera');
+  try {
+    if (!preferInAppCamera) {
+      final first = await _documentScanner(maxPages);
+      if (first.opened) return first.shots;
+      // The option sheet can still own the screen for one frame. Try Apple's scanner once more
+      // before giving up on it.
+      if (Platform.isIOS) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        final second = await _documentScanner(maxPages);
+        if (second.opened) return second.shots;
+      }
     }
+    return await _plainCamera();
+  } finally {
+    if (ask) await _answered('camera');
   }
-  return _plainCamera();
 }
 
 /// [opened] false means the scanner never appeared, so the plain camera may be tried.
@@ -73,12 +83,75 @@ Future<ScanShots?> _plainCamera() async {
 
 /// "Choose from gallery": several pictures; empty when the person backs out.
 Future<List<String>> pickGalleryImages() async {
+  final ask = await _willAsk(camera: false);
+  if (ask) _shown('photos');
   try {
     final files = await ImagePicker().pickMultiImage(imageQuality: 95);
+    if (ask) await _answered('photos');
     return [for (final file in files) file.path];
   } catch (_) {
+    if (ask) await _answered('photos');
     return const [];
   }
+}
+
+/// True only when the system dialog will actually appear. iOS reads the real
+/// camera / photo status. Android uses the permission plugin.
+Future<bool> _willAsk({required bool camera}) async {
+  try {
+    if (Platform.isIOS) {
+      final state = await PlatformBridge.iosAccessState();
+      return state[camera ? 'camera' : 'photo'] == 'notDetermined';
+    }
+    if (camera) return (await Permission.camera.status).isDenied;
+    final photos = await Permission.photos.status;
+    if (photos.isGranted || photos.isLimited || photos.isRestricted || photos.isPermanentlyDenied) return false;
+    if (photos.isDenied) return true;
+    return (await Permission.storage.status).isDenied;
+  } catch (_) {
+    return false;
+  }
+}
+
+void _shown(String type) {
+  IosAnalytics.permission(
+    type: type,
+    status: 'prompt_shown',
+    trigger: 'feature_click',
+    popup: 'system_dialog',
+    attempt: IosAnalytics.beginAsk(type),
+  );
+}
+
+Future<void> _answered(String type) async {
+  String status;
+  try {
+    if (Platform.isIOS) {
+      final state = await PlatformBridge.iosAccessState();
+      final value = state[type == 'camera' ? 'camera' : 'photo'] ?? '';
+      status = switch (value) {
+        'authorized' || 'limited' => 'granted',
+        'restricted' => 'permanently_denied',
+        'notDetermined' => '',
+        _ => 'denied',
+      };
+    } else {
+      final current = type == 'camera' ? await Permission.camera.status : await Permission.photos.status;
+      status = current.isGranted || current.isLimited
+          ? 'granted'
+          : (current.isPermanentlyDenied || current.isRestricted ? 'permanently_denied' : (current.isDenied ? 'denied' : ''));
+    }
+  } catch (_) {
+    return;
+  }
+  if (status.isEmpty) return;
+  IosAnalytics.permission(
+    type: type,
+    status: status,
+    trigger: 'feature_click',
+    popup: 'system_dialog',
+    attempt: IosAnalytics.currentAsk(type),
+  );
 }
 
 /// The scanner keeps its pictures in its own folder, which it may clean; copy them to ours.

@@ -92,10 +92,17 @@ class _ToolsTabState extends State<ToolsTab> with SingleTickerProviderStateMixin
 
     Future<void> run(_Tool tool) async {
       IosAnalytics.select(tool.key, contentType: 'card', screen: 'tools');
-      IosAnalytics.featureStart(tool.key, source: 'tools');
-      if (tool.needsAccess && !await ensureAccess(context)) return;
-      if (!context.mounted) return;
+      IosAnalytics.featureStart(tool.key, source: 'tools', afterScreen: true);
+      if (tool.needsAccess && !await ensureAccess(context)) {
+        IosAnalytics.endOpen();
+        return;
+      }
+      if (!context.mounted) {
+        IosAnalytics.endOpen();
+        return;
+      }
       await tool.onTap();
+      IosAnalytics.endOpen();
     }
 
     Widget pop(Widget child, int index) {

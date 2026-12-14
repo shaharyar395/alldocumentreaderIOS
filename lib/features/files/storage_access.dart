@@ -1,15 +1,20 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../app_scope.dart';
 import '../../data/file_library.dart';
 import '../../l10n/s.dart';
 import '../../native/native_colors.dart';
 import '../../native/native_shapes.dart';
+import '../../services/ios_analytics.dart';
 import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../../widgets/home_art.dart';
+
+/// Set when All files access settings was opened, so the next resume can log the result once.
+int? _storageSettingsAttempt;
 
 /// Whether the app may read the documents on the phone, like the Android app's
 /// StorageAccess.has: Android 11+ "All files access", Android 10 and older the storage
@@ -32,7 +37,7 @@ Future<bool> needsAccessGate() async => Platform.isAndroid && !await hasStorageA
 /// permission dialog (Android 10 and older). No dialog of our own. With a [context] the
 /// "Welcome back" screen is not shown when the user comes back from the settings page.
 /// iOS: the Files folder picker; a picked folder is scanned straight away.
-Future<void> requestStorageAccess({BuildContext? context}) async {
+Future<void> requestStorageAccess({BuildContext? context, String trigger = 'feature_click'}) async {
   if (!Platform.isAndroid && !Platform.isIOS) return;
   FileLibrary? library;
   if (context != null && context.mounted) {
@@ -45,7 +50,83 @@ Future<void> requestStorageAccess({BuildContext? context}) async {
     if (picked != null) await library?.rescan();
     return;
   }
+  final dialogAttempt = await _androidStoragePrompt(trigger);
   await PlatformBridge.requestStorageAccess();
+  if (dialogAttempt == null) return;
+  final on = await hasStorageAccess();
+  IosAnalytics.permission(
+    type: 'storage_media',
+    status: on ? 'granted' : 'denied',
+    popup: 'system_dialog',
+    trigger: trigger,
+    attempt: dialogAttempt,
+    feature: 'general_navigation',
+  );
+}
+
+/// Logs the Android storage prompt that is about to open. Returns the attempt when a
+/// system dialog will answer on this call. Settings (All files access) is logged here
+/// and the result is logged from [noteStorageSettingsResult] on the next resume.
+Future<int?> _androidStoragePrompt(String trigger) async {
+  if (await hasStorageAccess()) return null;
+  PermissionStatus manage = PermissionStatus.denied;
+  try {
+    manage = await Permission.manageExternalStorage.status;
+  } catch (_) {}
+  if (manage.isGranted) return null;
+  if (manage.isRestricted) {
+    final storage = await Permission.storage.status;
+    if (storage.isGranted) return null;
+    final attempt = IosAnalytics.beginAsk('storage_media');
+    if (storage.isPermanentlyDenied) {
+      _storageSettingsAttempt = attempt;
+      IosAnalytics.permission(
+        type: 'storage_media',
+        status: 'settings_redirect',
+        popup: 'settings_redirect_popup',
+        trigger: trigger,
+        attempt: attempt,
+        feature: 'general_navigation',
+      );
+      return null;
+    }
+    IosAnalytics.permission(
+      type: 'storage_media',
+      status: 'prompt_shown',
+      popup: 'system_dialog',
+      trigger: trigger,
+      attempt: attempt,
+      feature: 'general_navigation',
+    );
+    return attempt;
+  }
+  final attempt = IosAnalytics.beginAsk('storage_media');
+  _storageSettingsAttempt = attempt;
+  IosAnalytics.permission(
+    type: 'storage_media',
+    status: 'settings_redirect',
+    popup: 'settings_redirect_popup',
+    trigger: trigger,
+    attempt: attempt,
+    feature: 'general_navigation',
+  );
+  return null;
+}
+
+/// After the person comes back from the All files access page.
+Future<void> noteStorageSettingsResult() async {
+  final attempt = _storageSettingsAttempt;
+  if (attempt == null) return;
+  _storageSettingsAttempt = null;
+  final on = await hasStorageAccess();
+  IosAnalytics.permission(
+    type: 'storage_media',
+    status: on ? 'granted' : 'denied',
+    popup: 'settings_redirect_popup',
+    trigger: 'feature_click',
+    attempt: attempt,
+    feature: 'general_navigation',
+  );
 }
 
 /// Tools, the + sheet and file pickers (like the Android app's CreateFilesSheet.ensureAccess):
@@ -76,7 +157,16 @@ Future<void> pickScanRoot(BuildContext context) async {
 /// the All files icon, bold title, grey message, a full-width "Allow" pill and "Not now" below
 /// it; as wide as the screen minus 56 dp. Returns true for Allow. [onContext] gets the dialog's
 /// context so the caller can close it (e.g. when access was given meanwhile).
-Future<bool> showStorageAccessDialog(BuildContext context, {void Function(BuildContext? dialogContext)? onContext}) async {
+Future<bool> showStorageAccessDialog(BuildContext context, {void Function(BuildContext? dialogContext)? onContext, String trigger = 'auto_on_launch'}) async {
+  final attempt = IosAnalytics.beginAsk('storage_rationale');
+  IosAnalytics.permission(
+    type: 'storage_media',
+    status: 'prompt_shown',
+    popup: 'custom_rationale',
+    trigger: trigger,
+    attempt: attempt,
+    feature: 'general_navigation',
+  );
   final allow = await showDialog<bool>(
     context: context,
     barrierColor: const Color(0x52000000),
@@ -147,6 +237,16 @@ Future<bool> showStorageAccessDialog(BuildContext context, {void Function(BuildC
     },
   );
   onContext?.call(null);
+  if (allow != true) {
+    IosAnalytics.permission(
+      type: 'storage_media',
+      status: 'denied',
+      popup: 'custom_rationale',
+      trigger: trigger,
+      attempt: attempt,
+      feature: 'general_navigation',
+    );
+  }
   return allow == true;
 }
 

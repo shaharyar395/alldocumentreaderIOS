@@ -172,6 +172,7 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     // back from the system settings page, or files added while the app was in the background
+    unawaited(noteStorageSettingsResult());
     _onAccessMaybeChanged(resumed: true);
     _maybeReloadAfterSave();
   }
@@ -235,21 +236,26 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
     if (route != null && !route.isCurrent) return;
     if (scope.ads.fullScreenActive) return;
     if (!scope.settings.permissionPrompted) await scope.settings.markPermissionPrompted();
-    if (mounted) await _showAccessDialog();
+    if (mounted) await _showAccessDialog(trigger: 'auto_on_launch');
   }
 
-  Future<void> _showAccessDialog() async {
+  Future<void> _showAccessDialog({String trigger = 'feature_click'}) async {
     if (_dialogContext != null) return;
-    final allow = await showStorageAccessDialog(context, onContext: (dialogContext) => _dialogContext = dialogContext);
+    final allow = await showStorageAccessDialog(
+      context,
+      onContext: (dialogContext) => _dialogContext = dialogContext,
+      trigger: trigger,
+    );
     // the dialog is closed now (Allow, Not now, back or outside tap): it may be shown again later
     _dialogContext = null;
     if (!mounted) return;
     if (!allow) {
       _pendingTile = null;
       _onLibrary();
+      IosAnalytics.endOpen();
       return;
     }
-    await requestStorageAccess(context: context);
+    await requestStorageAccess(context: context, trigger: 'rationale_popup');
     // Android 10 and older answer in a system dialog: check again now. No new prompt from here
     // (on 11+ the settings page is open now); coming back to the app asks again if still denied.
     if (mounted) await _onAccessMaybeChanged(prompt: false);
@@ -290,10 +296,15 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
   Future<void> _onTileTap(_Tile tile) async {
     final type = tile.directories ? 'directories' : (tile.kind?.name ?? 'all');
     IosAnalytics.select('file_type_$type', contentType: 'card', selectionValue: type, screen: 'all_files');
+    IosAnalytics.beginOpen();
     if (await needsAccessGate()) {
-      if (!mounted) return;
+      if (!mounted) {
+        IosAnalytics.endOpen();
+        return;
+      }
       _pendingTile = tile;
       await _showAccessDialog();
+      if (!mounted || _pendingTile == null) IosAnalytics.endOpen();
       return;
     }
     if (mounted) await _openCategory(tile);
@@ -305,7 +316,10 @@ class _HomeBodyState extends State<_HomeBody> with WidgetsBindingObserver, Route
     final scope = AppScope.of(context);
     final title = tile.kind == null && !tile.directories ? S.of(context).t('homeAllFilesTitle') : tile.label;
     final shown = await scope.ads.showInterstitial(force: true, untilClosed: true, honorCooldown: true, placement: 'open_file_type');
-    if (!mounted) return;
+    if (!mounted) {
+      IosAnalytics.endOpen();
+      return;
+    }
     final Widget page = tile.directories ? const DirectoriesPage() : FileListPage(title: title, kind: tile.kind);
     final done = Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
     if (shown && !scope.ads.premiumOfferedThisRun && !scope.settings.premium) {

@@ -65,14 +65,18 @@ Future<void> showCreateSheet(BuildContext context) {
       final still = MediaQuery.maybeDisableAnimationsOf(sheet) ?? false;
       void run(String item, Future<void> Function() action) {
         IosAnalytics.select(item, contentType: 'card', screen: IosAnalytics.currentScreen);
-        IosAnalytics.featureStart(item, source: IosAnalytics.currentScreen);
+        IosAnalytics.featureStart(item, source: IosAnalytics.currentScreen, afterScreen: true);
         final animation = ModalRoute.of(sheet)?.animation;
         Navigator.pop(sheet);
         // iOS rejects a camera or file picker that is presented while this sheet is still
         // closing, and the call then fails with nothing on screen. Wait until it is gone.
         _whenDismissed(animation).then((_) async {
-          if (!context.mounted || !await ensureAccess(context) || !context.mounted) return;
+          if (!context.mounted || !await ensureAccess(context) || !context.mounted) {
+            IosAnalytics.endOpen();
+            return;
+          }
           await action();
+          IosAnalytics.endOpen();
         });
       }
 

@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'ios_analytics.dart';
+
 /// A file that came from outside: "Open with" / share from another app, or a pinned
 /// "To home screen" shortcut ([shortcut] true; [uri] is then a plain file path).
 typedef IncomingFile = ({String uri, bool shortcut});
@@ -44,6 +46,8 @@ class PlatformBridge {
         case 'onPhotosChanged':
         case 'onLibraryForeground':
           mediaChanged.value++;
+        case 'permissionPrompt':
+          IosAnalytics.noteNativePrompt(call.arguments);
       }
     });
   }
@@ -527,6 +531,7 @@ class PlatformBridge {
       final raw = await _channel.invokeMethod<Map<Object?, Object?>>('iosAccessState');
       return {
         'photo': raw?['photo']?.toString() ?? '',
+        'camera': raw?['camera']?.toString() ?? '',
         'folders': raw?['folders'] is num ? (raw?['folders'] as num).toInt() : 0,
         'bookmarkExpired': raw?['bookmarkExpired'] == true,
       };

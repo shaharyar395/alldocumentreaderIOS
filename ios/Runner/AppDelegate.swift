@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import GoogleMobileAds
 import google_mobile_ads
@@ -309,7 +310,9 @@ import WidgetKit
       case "requestPhotoAccess":
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .notDetermined:
-          PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+          PlatformBridge.reportPhoto(status: "prompt_shown", trigger: "feature_click")
+          PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+            PlatformBridge.reportPhoto(status: PlatformBridge.photoOutcome(newStatus), trigger: "feature_click")
             DispatchQueue.main.async { result(true) }
           }
         case .limited:
@@ -318,6 +321,7 @@ import WidgetKit
           }
           result(true)
         case .denied, .restricted:
+          PlatformBridge.reportPhoto(status: "settings_redirect", trigger: "feature_click", popup: "settings_redirect_popup")
           if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
           }
@@ -1222,7 +1226,9 @@ enum PlatformBridge {
       let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
       if status == .notDetermined && !openFolders.isEmpty {
         DispatchQueue.main.async {
+          PlatformBridge.reportPhoto(status: "prompt_shown", trigger: "auto_on_launch")
           PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+            PlatformBridge.reportPhoto(status: PlatformBridge.photoOutcome(newStatus), trigger: "auto_on_launch")
             DispatchQueue.global(qos: .userInitiated).async {
               let allowed = newStatus == .authorized || newStatus == .limited
               finish(allowed ? scanPhotos(extensions: extensions, limit: room) : [])
@@ -1247,7 +1253,15 @@ enum PlatformBridge {
     case .notDetermined: photo = "notDetermined"
     @unknown default: photo = "notDetermined"
     }
-    return ["photo": photo, "folders": folders().count, "bookmarkExpired": bookmarkExpired]
+    let camera: String
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized: camera = "authorized"
+    case .denied: camera = "denied"
+    case .restricted: camera = "restricted"
+    case .notDetermined: camera = "notDetermined"
+    @unknown default: camera = "notDetermined"
+    }
+    return ["photo": photo, "camera": camera, "folders": folders().count, "bookmarkExpired": bookmarkExpired]
   }
 
   static func noteForeground() {
@@ -1260,8 +1274,28 @@ enum PlatformBridge {
       done()
       return
     }
-    PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+    reportPhoto(status: "prompt_shown", trigger: "feature_click")
+    PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+      reportPhoto(status: photoOutcome(newStatus), trigger: "feature_click")
       DispatchQueue.main.async { done() }
+    }
+  }
+
+  static func photoOutcome(_ status: PHAuthorizationStatus) -> String {
+    switch status {
+    case .authorized, .limited: return "granted"
+    case .restricted: return "permanently_denied"
+    case .denied: return "denied"
+    case .notDetermined: return "prompt_shown"
+    @unknown default: return "denied"
+    }
+  }
+
+  /// Sent when the system photo dialog is on screen, and again with the person's choice.
+  static func reportPhoto(status: String, trigger: String, popup: String = "system_dialog") {
+    let args: [String: String] = ["type": "photos", "status": status, "popup": popup, "trigger": trigger]
+    DispatchQueue.main.async {
+      channel?.invokeMethod("permissionPrompt", arguments: args)
     }
   }
 
