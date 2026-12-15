@@ -24,7 +24,6 @@ import '../../services/platform_bridge.dart';
 import '../../widgets/chrome.dart';
 import '../create/blank_pages_page.dart';
 import '../create/convert_preview_page.dart';
-import '../create/image_pdf_page.dart';
 import '../create/merge_page.dart';
 import '../create/pdf_picker_page.dart';
 import '../create/scan_flow.dart';
@@ -52,7 +51,7 @@ Future<void> showCreateSheet(BuildContext context) {
     (ND.icCreatePdfBadge, nc.typePdf, s.t('createPdf'), 'create_pdf', () => createBlankPdf(context)),
   ];
   final tiles = <(NDrawable, Color, String, String, Future<void> Function())>[
-    (ND.icCvImage2pdf, nc.typeImage, s.t('imageToPdf'), 'image_to_pdf', () => imageToPdfFromList(context)),
+    (ND.icCvImage2pdf, nc.typeImage, s.t('imageToPdf'), 'image_to_pdf', () => pickImages(context, camera: false)),
     (ND.icCvScan, nc.typeExcel, s.t('scanToPdf'), 'scan_to_pdf', () => pickImages(context, camera: true)),
     (ND.icCvWord2pdf, nc.typeWord, s.t('wordToPdf'), 'word_to_pdf', () => convertOffice(context, slides: false)),
     (ND.icCvPdf2word, nc.typePdf, s.t('pdfToWord'), 'pdf_to_word', () => convertPdfToWord(context)),
@@ -290,22 +289,6 @@ Future<void> importFiles(BuildContext context) async {
 Future<void> pickImages(BuildContext context, {required bool camera}) {
   IosAnalytics.featureStep(camera ? 'scan_to_pdf' : 'image_to_pdf', step: 1, name: camera ? 'camera_opened' : 'gallery_opened');
   return camera ? startScanToPdf(context) : startImageToPdf(context);
-}
-
-/// "+" sheet → Image to PDF: "Select a file" with the pictures on the phone → Image to PDF list.
-Future<void> imageToPdfFromList(BuildContext context) async {
-  final pick = await pickOnePdf(
-    context,
-    kinds: const {DocKind.image},
-    extensions: const ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif', 'heic', 'heif'],
-    pickEvent: 'image_to_pdf_pick_file_tapped',
-  );
-  if (pick == null || !context.mounted) return;
-  final job = ScanJob();
-  job.imageToPdf = true;
-  job.fromGallery = true;
-  job.pages.add(job.newPage(pick.path));
-  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ImagePdfPage(job: job)));
 }
 
 /// Create PDF: file name, template, page size, colour, orientation and count.
